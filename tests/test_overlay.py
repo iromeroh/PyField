@@ -144,3 +144,107 @@ def test_biome_junctions_find_shared_corners():
     assert mixed and set(mixed[0].biomes) >= {'SavannaLife01', 'MountainsLife02'}
     coast = find_junctions(bm, min_land_biomes=1, coast=True, need=['Savanna'], max_lat_deg=90)
     assert coast and all(j.water and 'SavannaLife01' in j.biomes for j in coast)
+
+
+def test_standalone_outpost_bundling_and_packin_expansion(tmp_path):
+    from types import SimpleNamespace
+    from pyfield import FormKey
+    from pyfield.assets.index import AssetIndex
+    from pyfield.core.loadorder import LoadOrder
+    from pyfield.errors import UnsupportedOperation
+    from pyfield.games.starfield.assets import RULES
+    from pyfield.games.starfield.outpost import (
+        BundleResult, OutpostBuild, PlannedRef, _prepare_bundled_refs, _resolve_bundle_plugins,
+    )
+    from pyfield.scene.transform import Transform
+    from pyfield.transplant import apply_transplant
+
+    # 1. Synthetic Starfield.esm + CustomProps.esm with custom STAT, nested PKIN, and rebuild-only TERM
+    sf_p = Plugin.create('Starfield.esm', 'starfield', flags=0x1)
+    with sf_p.transaction() as tx:
+        tx.new_record('STAT', 'Vanilla_Rock', local_id=0x800, model=r'Meshes\Vanilla\Rock.nif')
+        tx.commit(tmp_path / 'Starfield.esm')
+
+    # Write a fake custom NIF loose file owned by CustomProps
+    nif_path = tmp_path / 'meshes' / 'customprops' / 'lamp.nif'
+    nif_path.parent.mkdir(parents=True, exist_ok=True)
+    nif_path.write_bytes(b'Gamebryo File Format, Version 20.2.0.7\n')
+
+    props_p = Plugin.create('CustomProps.esm', 'starfield', ['Starfield.esm'], flags=0x1)
+    props_p.set_master_kinds({'Starfield.esm': 'full'})
+    with props_p.transaction() as tx:
+        lamp = tx.new_record('STAT', 'CP_Lamp', local_id=0x801, model=r'Meshes\CustomProps\Lamp.nif')
+        stool = tx.new_record('STAT', 'CP_Stool', local_id=0x802, model=r'Meshes\CustomProps\Lamp.nif')
+        # Nested PKIN prefab cell containing stool
+        pcell = tx.new_record('CELL', 'CP_PkinCell', local_id=0x803, cell_flags=1)
+        pref = tx.new_child_record(pcell, 'REFR', 'CP_PkinStool', kind=6, subkind=9, local_id=0x804)
+        pref.base = stool.form_key
+        pref.node.set_field('DATA', struct.pack('<6f', 1.5, 0.0, 0.0, 0.0, 0.0, 0.0))
+        pkin = tx.new_record('PKIN', 'CP_Set', local_id=0x805)
+        pkin.node.set_field('CNAM', struct.pack('<I', props_p.codec.encode(pcell.form_key)))
+        # Rebuild-only record type (TERM is not in TRANSPLANT_POLICY)
+        term = tx.new_record('TERM', 'CP_Term', local_id=0x806)
+        term.name = 'Custom Terminal'
+        tx.commit(tmp_path / 'CustomProps.esm')
+
+    with LoadOrder.open(tmp_path, ['Starfield.esm', 'CustomProps.esm'], 'starfield') as lo:
+        assert _resolve_bundle_plugins(lo, 'non_official') == {'customprops.esm'}
+        assets = AssetIndex(tmp_path, RULES, ['CustomProps.esm'], include_loose=True)
+
+        lamp_v = lo.resolve(FormKey('CustomProps.esm', 0x801))
+        pkin_v = lo.resolve(FormKey('CustomProps.esm', 0x805))
+        term_v = lo.resolve(FormKey('CustomProps.esm', 0x806))
+        rock_v = lo.resolve(FormKey('Starfield.esm', 0x800))
+
+        def mk_planned(fid, view, x):
+            ref = SimpleNamespace(form_id=fid, disabled=False, sections=('workshop_items',), linked_refs=())
+            return PlannedRef(ref=ref, base=view.form_key, view=view, world=Transform.at(x, 0, 0),
+                              placed=Transform.at(x, 0, 0))
+
+        # Case A: pure copyable STAT + modded PKIN -> 100% standalone (CustomProps.esm NOT a master!)
+        refs_clean = [mk_planned(1, lamp_v, 0.0), mk_planned(2, pkin_v, 5.0), mk_planned(3, rock_v, 10.0)]
+        eff, plans, bundle = _prepare_bundled_refs(
+            lo, refs_clean, {'customprops.esm'}, expand_bundled_packins=True, asset_index=assets,
+        )
+        assert bundle.expanded_packins == 1
+        assert not bundle.kept_as_master
+        assert len(plans) == 1
+        # PKIN at x=5 with child stool at local +1.5 -> world x=6.5
+        stool_ref = next(r for r in eff if r.base == FormKey('CustomProps.esm', 0x802))
+        assert stool_ref.placed.position == pytest.approx((6.5, 0.0, 0.0))
+
+        out_p = Plugin.create('StandaloneOutpost.esm', 'starfield', ['Starfield.esm'], flags=0x1)
+        out_p.set_master_kinds({'Starfield.esm': 'full'})
+        with out_p.transaction() as tx:
+            res = apply_transplant(plans[0], tx, editor_id_prefix='SO_', asset_index=assets, include_loose=True)
+            bundle.mapping.update(res.mapping)
+            bundle.assets.update(res.assets)
+            bundle.copied_records += len(res.records)
+            report = tx.commit(tmp_path / 'StandaloneOutpost.esm', load_order=LoadOrder(lo.plugins + [out_p]))
+        assert report.ok, report.summary()
+        assert bundle.copied_records == 2
+        assert 'meshes/customprops/lamp.nif' in bundle.assets
+        written = Plugin.open(tmp_path / 'StandaloneOutpost.esm')
+        assert written.masters == ['Starfield.esm']  # CustomProps.esm completely eliminated!
+        written.close()
+
+        # assets_to_pack merges terrain + bundled assets
+        dummy_terrain = BtdFile.parse(make_btd(3, -500.0, 1000.0))
+        ob = OutpostBuild(SimpleNamespace(terrain_path='terrain/test.btd'), dummy_terrain, bundled=bundle)
+        to_pack = ob.assets_to_pack()
+        assert 'terrain/test.btd' in to_pack and 'meshes/customprops/lamp.nif' in to_pack
+
+        # Case B: mixed plugin (copyable STAT + rebuild-only TERM) -> non-strict splits cleanly, strict raises
+        refs_mixed = [mk_planned(1, lamp_v, 0.0), mk_planned(4, term_v, 2.0)]
+        _, plans_m, bundle_m = _prepare_bundled_refs(
+            lo, refs_mixed, {'customprops.esm'}, expand_bundled_packins=True,
+            strict_bundle=False, asset_index=assets,
+        )
+        assert len(plans_m) == 1 and plans_m[0].roots == [FormKey('CustomProps.esm', 0x801)]
+        assert FormKey('CustomProps.esm', 0x806) in bundle_m.kept_as_master
+
+        with pytest.raises(UnsupportedOperation):
+            _prepare_bundled_refs(
+                lo, refs_mixed, {'customprops.esm'}, expand_bundled_packins=True,
+                strict_bundle=True, asset_index=assets,
+            )

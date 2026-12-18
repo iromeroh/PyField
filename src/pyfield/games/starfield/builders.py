@@ -111,7 +111,7 @@ def build_quest(tx, editor_id: str, name: str = '', *, local_id: int | None = No
         fields.append(Subrecord('VMAD', _encode_vmad(vmad)))
     if name:
         fields.append(Subrecord('FULL', _z(name)))
-    fields.append(Subrecord('DNAM', struct.pack('<HB9x', quest_flags, priority)))
+    fields.append(Subrecord('DNAM', struct.pack('<IB7x', quest_flags, priority)))
     if quest_type is not None:
         fields.append(Subrecord('QTYP', _u32(_encode_form(plugin, quest_type))))
     fields.append(Subrecord('NEXT', b''))

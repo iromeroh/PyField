@@ -423,6 +423,28 @@ def add_home_workshop(tx, overlay, plan: OutpostPlan, margin: float = 15.0, heig
 
 
 @dataclass
+class BundleResult:
+    """Result of standalone base + asset bundling during `build_outpost`."""
+    mapping: dict = field(default_factory=dict)          # original FormKey -> copied local FormKey
+    assets: dict = field(default_factory=dict)           # normalized asset path -> raw bytes to pack
+    copied_records: int = 0
+    expanded_packins: int = 0
+    bundled_plugins: list = field(default_factory=list)  # plugin names fully/partially bundled
+    kept_as_master: dict = field(default_factory=dict)   # FormKey -> reason it stayed referenced
+    remapped: int = 0
+
+    def summary(self) -> dict:
+        return {
+            'bundled_plugins': list(self.bundled_plugins),
+            'copied_records': self.copied_records,
+            'remapped_bases': len(self.mapping),
+            'expanded_packins': self.expanded_packins,
+            'assets': len(self.assets),
+            'kept_as_master': {str(k): v for k, v in self.kept_as_master.items()},
+        }
+
+
+@dataclass
 class OutpostBuild:
     overlay: object
     terrain: object
@@ -431,14 +453,151 @@ class OutpostBuild:
     landing_clearance: float = 0.0
     home: object = None                                  # HomeWorkshop when built as a player home
     links: dict = field(default_factory=dict)             # captured links restored / dropped
+    bundled: BundleResult | None = None                  # populated when bundle_plugins is given
+
+    def assets_to_pack(self) -> dict[str, bytes]:
+        """All asset bytes to pack into the plugin's BA2 archives (terrain `.btd` + bundled assets)."""
+        files = {self.overlay.terrain_path: self.terrain.to_bytes()}
+        if self.bundled is not None:
+            files.update(self.bundled.assets)
+        return files
+
+
+def _resolve_bundle_plugins(load_order, bundle_plugins) -> set[str]:
+    if not bundle_plugins:
+        return set()
+    from .assets import RULES
+    if bundle_plugins == 'non_official':
+        return {p.name.lower() for p in load_order.plugins if not RULES.is_official(p.name)}
+    return {str(name).lower() for name in bundle_plugins}
+
+
+def _prepare_bundled_refs(
+    load_order,
+    refs: list[PlannedRef],
+    bundle_set: set[str],
+    *,
+    expand_bundled_packins: bool,
+    accept_unverified=(),
+    null_rebuild_references: bool = False,
+    strict_bundle: bool = False,
+    asset_index=None,
+) -> tuple[list[PlannedRef], list, BundleResult]:
+    """Expand bundled PKINs and plan `mode='copy'` transplants for whitelisted plugins."""
+    from types import SimpleNamespace
+    from ...assets.deps import DependencyFinder
+    from ...errors import UnsupportedOperation
+    from ...transplant import plan_transplant
+    from .packin import expand_packin
+
+    bundle = BundleResult()
+    effective: list[PlannedRef] = []
+    for p in refs:
+        if expand_bundled_packins and p.base.plugin in bundle_set and p.view.signature == 'PKIN':
+            expanded = expand_packin(load_order, p.base, transform=p.placed)
+            if expanded:
+                bundle.expanded_packins += 1
+                for idx, ex in enumerate(expanded):
+                    bview = load_order.resolve(ex.base)
+                    if bview is None:
+                        continue
+                    fake_ref = SimpleNamespace(
+                        form_id=p.ref.form_id,
+                        disabled=ex.disabled or p.ref.disabled,
+                        sections=getattr(p.ref, 'sections', ()),
+                        linked_refs=(),
+                    )
+                    effective.append(PlannedRef(
+                        ref=fake_ref,
+                        base=ex.base,
+                        view=bview,
+                        world=ex.transform,
+                        placed=ex.transform,
+                        ground=p.ground,
+                        policy=p.policy,
+                        extension=p.extension * 1000 + idx + 1,
+                        ship=p.ship,
+                    ))
+                continue
+        effective.append(p)
+
+    # Group candidate roots by bundled source plugin
+    by_plugin: dict[str, list[FormKey]] = {}
+    for p in effective:
+        if p.base.plugin in bundle_set:
+            by_plugin.setdefault(p.base.plugin, [])
+            if p.base not in by_plugin[p.base.plugin]:
+                by_plugin[p.base.plugin].append(p.base)
+
+    plans = []
+    for src_low, roots in by_plugin.items():
+        src_plugin = load_order.plugin(src_low)
+        if src_plugin is None:
+            continue
+        finder = (
+            DependencyFinder(asset_index, src_plugin.adapter.asset_hooks, source_plugin=src_plugin.name)
+            if asset_index is not None else None
+        )
+        tplan = plan_transplant(
+            load_order, src_plugin, roots, mode='copy',
+            accept_unverified=accept_unverified,
+            asset_finder=finder,
+            null_rebuild_references=null_rebuild_references,
+        )
+        if tplan.ok:
+            plans.append(tplan)
+            bundle.bundled_plugins.append(src_plugin.name)
+            continue
+        if strict_bundle:
+            raise UnsupportedOperation('transplant', '; '.join(tplan.blocking[:5]))
+        # Split copyable roots from blocking roots so valid statics/furniture still bundle cleanly
+        copyable: list[FormKey] = []
+        for r in roots:
+            sub = plan_transplant(
+                load_order, src_plugin, [r], mode='copy',
+                accept_unverified=accept_unverified,
+                asset_finder=None,
+                null_rebuild_references=null_rebuild_references,
+            )
+            if sub.ok:
+                copyable.append(r)
+            else:
+                bundle.kept_as_master[r] = '; '.join(sub.blocking[:2])
+        if copyable:
+            good = plan_transplant(
+                load_order, src_plugin, copyable, mode='copy',
+                accept_unverified=accept_unverified,
+                asset_finder=finder,
+                null_rebuild_references=null_rebuild_references,
+            )
+            if good.ok:
+                plans.append(good)
+                bundle.bundled_plugins.append(src_plugin.name)
+            else:
+                for r in copyable:
+                    bundle.kept_as_master[r] = '; '.join(good.blocking[:2])
+    return effective, plans, bundle
 
 
 def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, lock_dir, biome=None,
-                  home: bool = False, link_sections=('workshop_items',)) -> OutpostBuild:
-    """Overlay location + fitted terrain + every planned reference, one scene per exterior cell."""
+                  home: bool = False, link_sections=('workshop_items',), *,
+                  bundle_plugins=None, bundle_prefix: str = '', accept_unverified=(),
+                  null_rebuild_references: bool = False, include_loose: bool = False,
+                  expand_bundled_packins: bool = True, strict_bundle: bool = False,
+                  bundle_assets=None) -> OutpostBuild:
+    """Overlay location + fitted terrain + every planned reference, one scene per exterior cell.
+
+    Standalone bundling (opt-in): pass `bundle_plugins=['MyProps.esm', ...]` (or `'non_official'`)
+    to deep-copy copyable base records from those plugins into the output ESM with remapped FormIDs
+    and collect their owned assets into `build.bundled.assets` (and `build.assets_to_pack()`),
+    removing those plugins from the output ESM's masters when every referenced base is bundled.
+    """
     from pathlib import Path
+    from ...assets.index import AssetIndex
     from ...scene import ExistingCell, Scene, SceneLock, SceneNode, compile_scene
     from ...scene.graph import Link
+    from ...transplant import apply_transplant
+    from .assets import RULES
     from .btd import BtdFile
     planet = load_order.resolve(site.planet)
     look = template_for_planet(load_order, planet, plan.cells)       # biome, surface location, ground textures
@@ -448,8 +607,33 @@ def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, 
     template = OverlayTemplate.from_world(load_order, APOLLO_WORLD)  # record structure verified in game
     terrain = fitted_terrain(plan, BtdFile.parse(assets.read(look.terrain_path)))
     site.cells = plan.cells
+
+    bundle_set = _resolve_bundle_plugins(load_order, bundle_plugins)
+    effective_refs = list(plan.refs)
+    transplant_plans = []
+    bundle_result: BundleResult | None = None
+    b_assets = bundle_assets
+    if bundle_set:
+        if b_assets is None and hasattr(assets, 'data_dir'):
+            bundled_names = [p.name for p in load_order.plugins if p.name.lower() in bundle_set]
+            b_assets = AssetIndex(assets.data_dir, RULES, bundled_names, include_loose=include_loose)
+        elif b_assets is None:
+            b_assets = assets
+        effective_refs, transplant_plans, bundle_result = _prepare_bundled_refs(
+            load_order, effective_refs, bundle_set,
+            expand_bundled_packins=expand_bundled_packins,
+            accept_unverified=accept_unverified,
+            null_rebuild_references=null_rebuild_references,
+            strict_bundle=strict_bundle,
+            asset_index=b_assets,
+        )
+
     # every master first, in load order: adding one after own records exist would shift their FormIDs
-    needed = {p.view.plugin.name.lower() for p in plan.refs}
+    planned_bundled_roots = {k for tp in transplant_plans for k in tp.roots}
+    needed = {p.view.plugin.name.lower() for p in effective_refs if p.base not in planned_bundled_roots}
+    for tp in transplant_plans:
+        for m in tp.source.masters:
+            needed.add(m.lower())
     needed |= {v.plugin.name.lower() for v in (planet, template.world, template.location, template.block,
                                                look.world, look.location)}
     for source in load_order.plugins:
@@ -457,9 +641,21 @@ def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, 
             for m in source.masters:
                 tx.ensure_master(load_order.plugin(m).name, load_order.plugin(m).kind)
             tx.ensure_master(source.name, source.kind)
+
+    if transplant_plans and bundle_result is not None:
+        for tp in transplant_plans:
+            res = apply_transplant(
+                tp, tx, editor_id_prefix=bundle_prefix,
+                asset_index=b_assets, include_loose=include_loose,
+            )
+            bundle_result.mapping.update(res.mapping)
+            bundle_result.assets.update(res.assets)
+            bundle_result.copied_records += len(res.records)
+            bundle_result.remapped += res.remapped
+
     overlay = build_overlay(tx, load_order, site, terrain, template=template, look=look,
                             water_height=plan.sea_level, biome=biome)
-    build = OutpostBuild(overlay, terrain)
+    build = OutpostBuild(overlay, terrain, bundled=bundle_result)
     (lx, ly), build.landing_clearance = landing_spot(plan)
     surface = plan.fit.surface
     place_map_marker(tx, load_order, overlay, site.name, marker_at=(lx + 6.0, ly, surface.at(lx + 6.0, ly) + 0.1),
@@ -469,15 +665,18 @@ def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, 
         build.home = add_home_workshop(tx, overlay, plan)
     restored = _restore_links(plan, build, load_order)
     by_cell = {}
-    for p in plan.refs:
+    for p in effective_refs:
         x, y = p.placed.position[:2]
         by_cell.setdefault((math.floor(x / 100.0), math.floor(y / 100.0)), []).append(p)
     # FormIDs up front: restored links cross exterior cells (one scene per cell), so they name FormKeys
-    keys = {p.node_id: tx.allocator.allocate() for p in plan.refs}
+    keys = {p.node_id: tx.allocator.allocate() for p in effective_refs}
     for node_id, links in restored.items():
         for l in links:
             if l.target in keys:
                 l.target = str(keys[l.target])
+    from ...core.loadorder import LoadOrder
+    compile_lo = LoadOrder(load_order.plugins + [tx.plugin]) if tx.plugin not in load_order.plugins else load_order
+    mapping = bundle_result.mapping if bundle_result is not None else {}
     for grid, refs in sorted(by_cell.items()):
         if grid not in overlay.cells:
             raise ValueError(f'{len(refs)} references fall outside the block in cell {grid}')
@@ -490,7 +689,8 @@ def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, 
             links += restored.get(p.node_id, [])
             ed_low = (p.view.editor_id or '').lower()
             is_pad = ed_low.startswith('shiplandingmarker')
-            scene.add(SceneNode(p.node_id, p.base, p.placed, persistent=is_pad, disabled=p.ref.disabled, links=links))
+            base_key = mapping.get(p.base, p.base)
+            scene.add(SceneNode(p.node_id, base_key, p.placed, persistent=is_pad, disabled=p.ref.disabled, links=links))
             if is_pad and overlay.location is not None and overlay.world is not None:
                 add_location_special_ref(tx.plugin, overlay.location.node, SHIP_LANDING_REF_TYPE,
                                          keys[p.node_id], overlay.world.form_key, grid)
@@ -500,7 +700,7 @@ def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, 
         lock = SceneLock(Path(lock_dir) / f'{scene.name}.lock.json', scene.name)
         for p in refs:
             lock.nodes[p.node_id] = str(keys[p.node_id])
-        build.scenes[grid] = compile_scene(scene, tx, load_order, ExistingCell(overlay.cells[grid]), lock)
+        build.scenes[grid] = compile_scene(scene, tx, compile_lo, ExistingCell(overlay.cells[grid]), lock)
     return build
 
 

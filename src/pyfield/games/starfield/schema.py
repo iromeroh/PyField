@@ -303,7 +303,8 @@ SCHEMAS = [
         FULL(), MODL(), FLLD(),
         *KEYWORDS(),
         Member('DNAM', 'menu', FormLink('TMLM')),
-        Member('PNAM', 'marker_model', FormLink()),
+        Member('PNAM', 'marker_color', rgba()),
+        Member('XMRK', 'marker_model', ZString()),
     ], regions=[components_after('ODTY'), DESTRUCTION_STAGE, OBJECT_TEMPLATES], evidence=EVIDENCE),
 
     RecordSchema('GPOF', 'Gameplay Option', [

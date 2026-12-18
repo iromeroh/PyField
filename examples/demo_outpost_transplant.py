@@ -54,6 +54,12 @@ def main():
     ap.add_argument('--home', action='store_true', help='player home: builder menu, power, items linked (claimed)')
     ap.add_argument('--island', type=float, default=None, metavar='SEA_LEVEL',
                     help='lift the outpost above this sea level (plan frame, measured in game) as an island')
+    ap.add_argument('--bundle', nargs='+', default=None, metavar='PLUGIN',
+                    help='bundle copyable bases & assets from these plugins into the output ESM/BA2 (standalone)')
+    ap.add_argument('--standalone', action='store_true',
+                    help='bundle copyable bases & assets from all non-official plugins (only bundle assets you may redistribute)')
+    ap.add_argument('--include-loose', action='store_true',
+                    help='also pack loose files referenced by bundled plugins')
     ap.add_argument('--out', default=str(Path(__file__).resolve().parents[1] / 'build' / 'outpost_demo'))
     a = ap.parse_args()
     out = Path(a.out)
@@ -85,9 +91,15 @@ def main():
         with plugin.transaction() as tx:
             tx.strings = StringTables(AssetIndex(a.data, RULES, [SF], include_loose=False))
             biome = lo.find_editor_id(a.world_biome)[0].form_key if a.world_biome else None
-            built = build_outpost(tx, lo, plan, site, assets, out / 'locks', biome=biome, home=a.home)
+            bundle_plugins = 'non_official' if a.standalone else a.bundle
+            built = build_outpost(
+                tx, lo, plan, site, assets, out / 'locks', biome=biome, home=a.home,
+                bundle_plugins=bundle_plugins, include_loose=a.include_loose,
+            )
             check = tx.commit(out / PLUGIN, load_order=LoadOrder(lo.plugins + [plugin]))
         report['overlay'] = built.overlay.summary()
+        if built.bundled is not None:
+            report['bundled'] = built.bundled.summary()
         if built.home is not None:
             report['home'] = {'activator': str(built.home.activator), 'power': str(built.home.power),
                               'primitives': [str(k) for k in built.home.primitives],
@@ -100,11 +112,11 @@ def main():
         report['masters'] = written.masters
         report['records'] = dict(written.index.signature_counts())
         written.close()
-        encoded = built.terrain.to_bytes()
-    archives = pack({built.overlay.terrain_path: encoded}, PLUGIN, out, find_archive2(a.data))
+        to_pack = built.assets_to_pack()
+    archives = pack(to_pack, PLUGIN, out, find_archive2(a.data))
     report['archives'] = [Path(p).name for p in archives.archives]
     (out / 'report.json').write_text(json.dumps(report, indent=1, default=str), encoding='utf-8')
-    brief = {k: report.get(k) for k in ('template', 'island', 'home', 'links', 'plan', 'overlay', 'landing', 'validation', 'masters', 'records', 'archives')}
+    brief = {k: report.get(k) for k in ('template', 'island', 'home', 'bundled', 'links', 'plan', 'overlay', 'landing', 'validation', 'masters', 'records', 'archives')}
     print(json.dumps(brief, indent=1, default=str))
 
 
