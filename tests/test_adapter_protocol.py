@@ -118,3 +118,16 @@ def test_registry_protects_existing_adapters():
     with pytest.raises(pyfield.PyFieldError):
         games.register(dataclasses.replace(games.get('toy'), name='starfield'))
     assert games.get('starfield').title == 'Starfield'
+
+
+def test_toy_child_record_and_clone(tmp_path):
+    p = Plugin.create('Child.toy', 'toy', author='tester')
+    with p.transaction() as tx:
+        item = tx.new_record('ITEM', 'Toy_Box', local_id=0x20, weight=1.0, price=5)
+        room = tx.new_record('ROOM', 'Toy_Room', local_id=0x21)
+        placed = tx.new_child_record(room, 'PLCE', flags=0x1, kind=3, local_id=0x22, base=item.form_key, x=4.0)
+        clone = tx.clone_record(item, 'Toy_Box2', local_id=0x23)
+        assert (placed.form_key.local_id, clone.form_key.local_id) == (0x22, 0x23)
+        assert clone.weight == 1.0 and clone.price == 5
+        report = tx.commit(tmp_path / 'Child.toy')
+    assert report.ok

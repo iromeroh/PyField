@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+### Added
+- Copying, building & spatial synthesis toolkit:
+  - `games/starfield/packin.py`: recursive `PKIN` expansion (`expand_packin`, `expand_cell` with baked `XPCS`
+    deduplication and cycle protection), `cell_to_blueprint` (export any authored cell with expanded pack-ins as
+    a reusable `Blueprint`), `find_cells_using` (rank cells containing target bases), and `classify_asset`
+    (distinguishes `Markers/FurnitureMarkers` model paths from `*_NoMarkers` visible geometry, zero-`OBND`
+    markers, scripts, and keywords).
+  - `scene/recipes.py`: arrangement recipes (`Recipe`, `RecipePiece`, `extract_recipe`, `stamp_recipe`,
+    `detect_companions` with modulo-2π rotation-matrix matching) preserving exact relative transforms, carried
+    tabletop items (`carried_by` rigid inheritance under seeded per-role jitter), `max_base_z` floating-piece
+    filtering, and `mirror_x` stamping.
+  - `scene/furnish.py` (exported from `pyfield.scene`): upgraded with 3D headroom/ceiling & atrium-void zones
+    (`Room.ceiling`, `set_ceiling_box`, `headroom_at`, `fits_headroom`), side-specific `access` vs shareable
+    `service` envelopes on `Item`, `Room.reserve_zone`, `Placer.stamp_recipe` / `against_walls_recipes`
+    (variant-alternating wall stamping) / `to_scene()`, `CirculationGraph` (multi-deck door/stair/teleport
+    reachability), `Room.lighting_gaps` + `suggest_ceiling_lights`, and `plugin_fingerprint`.
+- Starfield typed schemas (schema version `2026.12.1`, 20 record types, byte-exact over `Starfield.esm`,
+  `SFBGS00D.esm`, and `SFBGS007.esm`): `LIGH` (76-byte `DAT2`), `MESG`, `AVIF` (`ActorValue`), `TMLM`,
+  `TERM`, `GPOF`, `GPOG`, plus `REFR.teleport` (`XTEL`), `REFR.light_data` (`XLIG`), and `COBJ.components`
+  (`FVPA`); `GOGL` added to Starfield `formid_array_signatures`.
+- Starfield authoring helpers & recipes:
+  - `games/starfield/doors.py`: typed `XTEL` door linking (`link_door`, `link_door_pair`) and `audit_door_links`
+    (self-links, one-way links, non-persistent endpoints, missing targets, optional walkable floor check).
+  - `games/starfield/lights.py`: `inspect_light` (merges `LIGH.DAT2` + `REFR.XLIG`, flags inactive vs. active
+    raw temperature bytes) and `configure_light`.
+  - `games/vmad.py`: fragment VMAD constructors (`script_vmad`, `perk_fragment_vmad`, `info_fragment_vmad`,
+    `terminal_fragment_vmad`, `quest_fragment_vmad`).
+  - `games/starfield/builders.py`: `build_quest` (`ref_alias_fields`, `location_alias_fields`,
+    `quest_objective_fields`), `build_topic` (`DIAL` + `INFO` kind-7 group), `build_terminal_menu` (`kiosk` and
+    `folder` styles), `build_message`, `build_gameplay_option` / `build_gameplay_option_group`, and
+    `build_holding_cell_terminal`.
+  - `games/starfield/orbital.py`: `scan_orbital_bodies`, `next_free_body_id`, `build_orbital_space_cell`
+    (preserving Unique flag `0x4`), and `build_orbital_planet_data`.
+- Core authoring ergonomics (`RecordNode`, `Transaction`, `docs/api/surface.txt`):
+  - `RecordNode.set_field(sig, data, *, before=None, after=None)` and `RecordNode.remove_field(sig, *, all=False)`.
+  - Pinned local FormIDs via `FormIdAllocator.allocate(local_id=...)` and `Transaction.new_record(..., local_id=...)`
+    with collision/range checks.
+  - Game-agnostic child-group authoring: `Transaction.ensure_child_group(owner, kind, subkind=None)` and
+    `Transaction.new_child_record(owner, sig, ..., kind=..., subkind=..., local_id=...)` (covers `DIAL`→`INFO` kind 7,
+    `CELL`→`REFR`/`ACHR` kind 6/8/9, `QUST` children kind 10, and third-party adapters).
+  - `Transaction.clone_record(source_view, editor_id=..., flags=..., local_id=..., drop=..., owner=...)` preserving
+    header tail/flags and remapping/de-localizing automatically across plugins.
+  - `Transaction.remove(view, *, cascade_empty=True)` now refuses to orphan non-empty owner child groups and cleans up
+    empty paired owner child groups automatically.
+- `games/starfield/conditions.py`: Starfield `CTDA` condition encoder/decoder (`Condition`) and FormID locator
+  (`ctda_formid_offsets`, wired to full xEdit `dev-4.1.6` FormID parameter tables — 225 param1 / 22 param2
+  functions — with `FLAG_USE_ALIASES` / `FLAG_USE_PACKDATA` override handling), wired into the Starfield
+  adapter's `formid_locators` along with `QUST.ALPC` and `DIAL.TIFL` (plus `empty`-disjoint 4-byte FormIDs such as
+  `SCEN.PNAM` in `KnownPositions`).
+- Refreshed `src/pyfield/games/starfield/data/xedit_sf1_inventory.json` from xEdit `dev-4.1.6` (commit `87199578`,
+  `wbDefinitionsSF1.pas` sha256 `24a48ccd…`) and updated `tools/extract_xedit_inventory.py` for xEdit 4.1.6's OOP
+  `TwbGameDefSF1` / `RegisterRecordDef` / `wbReflection(Self, ...)` / anonymous-function syntax and `ctda_formid_params`
+  extraction (picks up `TES4.XEKD` Kept Deletions and `CTDA` `wbStructExSK`).
+- `games/starfield/overlay.py`: `add_location_special_ref` (`LCSR` helper, `<IIIhhI` y/x grid order). `place_map_marker`
+  registers the map marker (`MapMarkerRefType`), and `outpost.build_outpost` registers placed `ShipLandingMarker*` pads
+  as persistent refs with `ShipLandingMarkerRefType` / `ShipLandingMarkerRefType_Large` on the overlay `LCTN`.
+- `scene/compile.py`: `NewInteriorCell.unique` (preserve/set header flag `0x4` for orbital space cells); public
+  `new_interior_cell` and `cell_children_group` exports in `pyfield.scene`.
+- `scene/runtime.py`: `find_captures_dir()` honoring Windows redirected/localized Documents folders; optional
+  `load_order.all` and `plugin_hashes` support on `RuntimeCapture`; `exclude_packin_children` filter on `select()`
+  and `to_blueprint()`.
+
+### Fixed
+- `games/starfield/ships.py`: `build_ship` now preserves `NVNM`/`STRD` by default when `parts=None` (cloning a template
+  ship with an unchanged layout) and still drops them when replacing the blueprint.
+- `games/starfield/__init__.py`: updated stale `schema.vmad` and `override.remap` capabilities from `UNSUPPORTED` to
+  `SUPPORTED`.
+- `remap.py` / `transplant.py`: subrecords with layout-aware locators (`unknown_offsets_for`) no longer produce
+  unaligned false-positive FormID blocks (e.g., `CTDA+6` / `CTDA+18`).
+
 ## 0.3.0 (2026-10-18): first public release
 
 ### Packaging

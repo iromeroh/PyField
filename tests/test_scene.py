@@ -206,3 +206,17 @@ def test_copy_from_localized_master_resolves_strings(tmp_path):
             tx.strings = StringTables(AssetIndex(tmp_path, RULES, [M]))
             copy = tx.override(lo.resolve(FormKey(M, 0x800)))
         assert copy.name == 'My Cell'
+
+
+def test_new_interior_cell_unique_flag_and_public_helpers(data):
+    from pyfield.scene import cell_children_group, new_interior_cell
+    with LoadOrder.open(data, [M], 'starfield') as lo:
+        out = Plugin.create('Orbital.esm', 'starfield', [M])
+        out.set_master_kinds({M: 'full'})
+        with out.transaction() as tx:
+            plain = new_interior_cell(tx, NewInteriorCell('Plain_Cell', FormKey(M, 0x803)), lo)
+            orbital = new_interior_cell(tx, NewInteriorCell('Orbital_Cell', FormKey(M, 0x803), unique=True), lo)
+            grp = cell_children_group(out, orbital, 8)
+            assert not (plain.flags & 0x4)
+            assert orbital.flags & 0x4
+            assert grp.kind == 8 and grp.label_int == orbital.form_id

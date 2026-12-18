@@ -23,6 +23,22 @@ def test_origin_cell_matches_vanilla_blocks():
     assert origin_cell(14) == (-7, -7)         # New Atlantis
 
 
+def test_add_location_special_ref_layout_and_dedup():
+    from pyfield import FormKey
+    from pyfield.games.starfield.overlay import MAP_MARKER_REF_TYPE, add_location_special_ref
+    p = Plugin.create('Test.esm', 'starfield', ['Starfield.esm'], flags=0x1)
+    p.set_master_kinds({'Starfield.esm': 'full'})
+    with p.transaction() as tx:
+        loc = tx.new_record('LCTN', 'Test_Loc')
+        add_location_special_ref(p, loc.node, MAP_MARKER_REF_TYPE, FormKey('Test.esm', 0x900),
+                                 FormKey('Test.esm', 0x801), grid=(-3, -1))
+        add_location_special_ref(p, loc.node, MAP_MARKER_REF_TYPE, FormKey('Test.esm', 0x900),
+                                 FormKey('Test.esm', 0x801), grid=(-3, -1))
+    lcsr = bytes(loc.node.get('LCSR').data)
+    assert len(lcsr) == 20
+    assert struct.unpack('<IIIhhI', lcsr) == (0x2271F, 0x01000900, 0x01000801, -1, -3, 0xFFFFFFFF)
+
+
 def test_fnam_is_each_cells_corner_height():
     t = BtdFile.parse(make_btd(3, -500.0, 1000.0, lambda x, y: x * 0.1 + y * 0.05))
     fnam = block_heights_fnam(t, -500.0, 1000.0)
@@ -78,6 +94,11 @@ def test_build_site_on_luna(tmp_path):
             ['EOVR' if f.signature == 'CNAM' and len(f.data) == 40 else f.signature for f in vanilla.fields]
         block = next(written.records('SFBK'))
         assert bytes(block.get('ANAM').data) == b'Data\\Terrain\\PFTestWorld.btd\0'
+        loc = next(written.records('LCTN'))
+        lcsr = bytes(loc.get('LCSR').data)
+        assert len(lcsr) == 20
+        rt, ref, cont, gy, gx, unk = struct.unpack('<IIIhhI', lcsr)
+        assert (rt, cont, gy, gx, unk) == (0x2271F, world, 0, 0, 0xFFFFFFFF)
         written.close()
 
 

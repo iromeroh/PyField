@@ -31,12 +31,25 @@ class FormIdAllocator:
     def __init__(self, plugin):
         self.plugin = plugin
         hedr_next = plugin.hedr[2] & 0xFFFFFF
-        own = plugin.own_local_ids()
-        self.next = max(hedr_next, max(own) + 1 if own else 0, plugin.adapter.first_object_id)
+        self._existing = plugin.own_local_ids()
+        self.next = max(hedr_next, max(self._existing) + 1 if self._existing else 0,
+                        plugin.adapter.first_object_id)
         self.reserved: set[int] = set()
         self.limit = LOCAL_LIMIT[plugin.kind]    # small/medium plugins must stay addressable
 
-    def allocate(self) -> FormKey:
+    def allocate(self, local_id: int | None = None) -> FormKey:
+        if local_id is not None:
+            if local_id <= 0 or local_id > self.limit:
+                raise ResolutionError(
+                    f'{self.plugin.name}: local ID {local_id:#x} out of range (1..{self.limit:#x})')
+            if local_id in self.reserved or local_id in self._existing:
+                raise ResolutionError(f'{self.plugin.name}: local ID {local_id:#x} is already in use')
+            self.reserved.add(local_id)
+            if local_id >= self.next:
+                self.next = local_id + 1
+            return FormKey(self.plugin.name, local_id)
+        while self.next in self.reserved or self.next in self._existing:
+            self.next += 1
         local = self.next
         if local > self.limit:
             raise ResolutionError(f'{self.plugin.name}: no free object IDs below {self.limit:#x}')
@@ -102,10 +115,11 @@ class Transaction:
             self.log.append(f'added master {name}')
 
     # -- creation -----------------------------------------------------------------------------
-    def new_record(self, signature: str, editor_id: str | None = None, flags: int = 0, **values):
-        """Create a record with a freshly allocated FormID in its top-level group."""
+    def new_record(self, signature: str, editor_id: str | None = None, flags: int = 0, *,
+                   local_id: int | None = None, **values):
+        """Create a record with a freshly allocated (or pinned `local_id`) FormID in its top-level group."""
         self._check()
-        key = self.allocator.allocate()
+        key = self.allocator.allocate(local_id)
         plugin = self.plugin
         node = RecordNode.new(plugin.spec, signature, plugin.codec.encode(key), [], flags,
                               plugin.adapter.header_tail())
@@ -120,6 +134,99 @@ class Transaction:
             setattr(view, attr, value)
         self.log.append(f'new {signature} {key} {editor_id or ""}'.rstrip())
         return view
+
+    def ensure_child_group(self, owner, kind: int, subkind: int | None = None) -> GroupNode:
+        """Find or create an owner-keyed child group (and optional nested sub-group) immediately after `owner`."""
+        self._check()
+        owner_node = owner.node if hasattr(owner, 'node') else owner
+        parent = owner_node.parent
+        if parent is None:
+            raise TransactionError(f'{owner!r} is not attached')
+        layout = self.plugin.adapter.groups
+        if kind not in layout.owner_kinds:
+            raise TransactionError(f'group kind {kind} is not an owner child kind for {self.plugin.adapter.name}')
+        spec = self.plugin.spec
+        label = owner_node.form_id.to_bytes(4, 'little')
+        tail = bytes(spec.group_header_size - 16)
+        siblings = parent.children
+        idx = siblings.index(owner_node)
+        nxt = siblings[idx + 1] if idx + 1 < len(siblings) else None
+        if not (isinstance(nxt, GroupNode) and nxt.kind == kind and nxt.label_bytes == label):
+            nxt = GroupNode.new(spec, label, kind, tail)
+            parent.insert(idx + 1, nxt)
+        if subkind is None:
+            return nxt
+        sub = next((g for g in nxt.groups() if g.kind == subkind and g.label_bytes == label), None)
+        if sub is None:
+            sub = GroupNode.new(spec, label, subkind, tail)
+            at = next((i for i, c in enumerate(nxt.children) if isinstance(c, GroupNode) and c.kind > subkind),
+                      len(nxt.children))
+            nxt.insert(at, sub)
+        return sub
+
+    def new_child_record(self, owner, signature: str, editor_id: str | None = None, flags: int = 0, *,
+                         kind: int, subkind: int | None = None, local_id: int | None = None, **values):
+        """Create a record inside `owner`'s child group (`kind`, optional `subkind`)."""
+        self._check()
+        group = self.ensure_child_group(owner, kind, subkind)
+        key = self.allocator.allocate(local_id)
+        plugin = self.plugin
+        node = RecordNode.new(plugin.spec, signature, plugin.codec.encode(key), [], flags,
+                              plugin.adapter.header_tail())
+        if editor_id is not None:
+            sig = plugin.spec.editor_id_signature
+            if sig is None:
+                raise UnsupportedOperation('editor_id', f'{plugin.adapter.name} records have no editor IDs')
+            node.fields.append(Subrecord(sig, editor_id.encode('utf-8') + b'\0'))
+        group.append(node)
+        view = plugin.typed(node)
+        for attr, value in values.items():
+            setattr(view, attr, value)
+        self.log.append(f'new child {signature} {key} {editor_id or ""}'.rstrip())
+        return view
+
+    def clone_record(self, source_view, editor_id: str | None = None, *, flags: int | None = None,
+                     local_id: int | None = None, drop=(), load_order=None, accept_unverified=(),
+                     owner=None, kind: int | None = None, subkind: int | None = None):
+        """Create a new own record cloned from `source_view` (preserving header tail/flags, remapping if needed)."""
+        self._check()
+        src_plugin, src_node = source_view.plugin, source_view.node
+        plugin = self.plugin
+        drop_set = set(drop)
+        edid_sig = plugin.spec.editor_id_signature
+        if editor_id is not None:
+            if edid_sig is None:
+                raise UnsupportedOperation('editor_id', f'{plugin.adapter.name} records have no editor IDs')
+            drop_set.add(edid_sig)
+        if src_plugin is plugin:
+            fields = [Subrecord(f.signature, bytes(f.data)) for f in src_node.fields if f.signature not in drop_set]
+        elif self._layout_compatible(src_plugin):
+            self._require_compatible(src_plugin)
+            self._require_same_strings(src_plugin, src_node)
+            copied = self._copy(src_plugin, src_node)
+            fields = [Subrecord(f.signature, bytes(f.data)) for f in copied.fields if f.signature not in drop_set]
+        else:
+            from .remap import plan_remap
+            self._require_same_strings(src_plugin, src_node)
+            temp = self._copy(src_plugin, src_node)
+            if drop_set:
+                temp.fields = [f for f in temp.fields if f.signature not in drop_set]
+            plan = plan_remap(src_plugin, temp, plugin, load_order=load_order, accept=accept_unverified)
+            fields = plan.apply(self.ensure_master)
+        if editor_id is not None:
+            fields.insert(0, Subrecord(edid_sig, editor_id.encode('utf-8') + b'\0'))
+        key = self.allocator.allocate(local_id)
+        rec_flags = src_node.flags if flags is None else flags
+        node = RecordNode.new(plugin.spec, src_node.signature, plugin.codec.encode(key), fields,
+                              rec_flags, src_node.header_tail)
+        if owner is not None:
+            if kind is None:
+                raise TransactionError('clone_record with owner requires kind')
+            self.ensure_child_group(owner, kind, subkind).append(node)
+        else:
+            plugin.top_group(src_node.signature, create=True).append(node)
+        self.log.append(f'clone {src_node.signature} {source_view.form_key} -> {key} {editor_id or ""}'.rstrip())
+        return plugin.typed(node)
 
     def override(self, source_view, load_order=None, accept_unverified=()):
         """Copy a record (and, for CELL/WRLD/DIAL/QUST children, its owner chain) into this plugin.
@@ -293,13 +400,25 @@ class Transaction:
             current = match
         return current
 
-    def remove(self, view):
+    def remove(self, view, *, cascade_empty: bool = True):
+        """Remove a record from its parent group; cleans up an empty paired owner child group when `cascade_empty`."""
         self._check()
-        parent = view.node.parent
+        node = view.node if hasattr(view, 'node') else view
+        parent = node.parent
         if parent is None:
             raise TransactionError(f'{view!r} is not attached')
-        parent.remove(view.node)
-        self.log.append(f'remove {view.signature} {view.form_key}')
+        layout = self.plugin.adapter.groups
+        siblings = parent.children
+        idx = siblings.index(node)
+        nxt = siblings[idx + 1] if idx + 1 < len(siblings) else None
+        if isinstance(nxt, GroupNode) and nxt.kind in layout.owner_kinds and nxt.label_int == node.form_id:
+            if any(isinstance(c, RecordNode) for c in nxt.walk()):
+                raise TransactionError(f'cannot remove {node!r}: its child group is not empty')
+            if cascade_empty:
+                parent.remove(nxt)
+        parent.remove(node)
+        label = getattr(view, 'form_key', f'{node.form_id:08X}')
+        self.log.append(f'remove {node.signature} {label}')
 
     # -- commit -------------------------------------------------------------------------------
     def commit(self, path=None, *, load_order=None, validate: bool = True, backup_dir=None):

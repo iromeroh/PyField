@@ -85,13 +85,14 @@ class KnownPositions:
         self._inventory = None
         self._cache = {}
 
-    STRING_KINDS = {'zstring'}
+    # Kinds that can never collide with a 4-byte FormID payload (empty is 0 bytes; zstring is text).
+    DISJOINT_4B_KINDS = {'zstring', 'empty'}
 
     def _whole_formid_sigs(self, record_sig: str, top_level: bool) -> set[str]:
         """Signatures that are a single FormID wherever they occur in this part of the record.
 
-        A signature xEdit types as FormID in one place and as a plain string elsewhere still
-        counts for 4-byte payloads (a 3-character string is not a model or editor path).
+        A signature xEdit types as FormID in one place and as a plain string or empty flag
+        elsewhere still counts for 4-byte payloads.
         """
         if self._inventory is None:
             loader = self.adapter.inventory_loader
@@ -102,7 +103,7 @@ class KnownPositions:
             in_component = 'wbBaseFormComponents' in m.get('via', [])
             if in_component == (not top_level):
                 kinds.setdefault(m['sig'], set()).add(m['kind'])
-        return {sig for sig, k in kinds.items() if 'formid' in k and k <= {'formid'} | self.STRING_KINDS}
+        return {sig for sig, k in kinds.items() if 'formid' in k and k <= {'formid'} | self.DISJOINT_4B_KINDS}
 
     def offsets(self, record_sig: str, sub_sig: str, length: int, top_level: bool) -> set[int]:
         key = (record_sig, sub_sig, length, top_level)
@@ -127,6 +128,14 @@ class KnownPositions:
             if located is not None:
                 return located
         return self.offsets(record_sig, sub_sig, len(data), top_level)
+
+    def unknown_offsets_for(self, record_sig: str, sub_sig: str, data: bytes) -> set[int] | None:
+        """Optional restricted set of offsets to scan for unknown FormIDs when a locator knows the subrecord layout."""
+        locator = self.adapter.formid_locators.get(sub_sig)
+        fn = getattr(locator, 'unknown_offsets', None)
+        if fn is None:
+            return None
+        return fn(data, record_sig) if _takes_record_sig(fn) else fn(data)
 
 
 # -- plan -------------------------------------------------------------------------------------
@@ -212,7 +221,11 @@ def scan_references(node: RecordNode, plugin, own_raw: dict, known: KnownPositio
             inside = None
         data = f.data
         known_offsets = known.offsets_for(node.signature, f.signature, data, top)
-        for off in range(0, len(data) - 3):
+        unknown_offsets = known.unknown_offsets_for(node.signature, f.signature, data)
+        scan = sorted(known_offsets | unknown_offsets) if unknown_offsets is not None else range(0, len(data) - 3)
+        for off in scan:
+            if off + 4 > len(data):
+                continue
             value = struct.unpack_from('<I', data, off)[0]
             target = own_raw.get(value)
             if target is None:

@@ -15,7 +15,10 @@ them are skipped and listed in `Blueprint` conversion results, to be rebuilt (tr
 """
 from __future__ import annotations
 
+import ctypes
 import json
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +30,34 @@ from .transform import Transform
 CAPTURE_VERSION = 1
 STARFIELD_CONVENTION = ('xyz', -1)
 PLAYER_REF = 0x14
+CAPTURE_SUBPATH = Path('My Games') / 'Starfield' / 'PyField' / 'captures'
+
+
+def find_captures_dir() -> Path | None:
+    """Locate the PyFieldCapture output folder, honoring Windows redirected / localized Documents folders."""
+    candidates: list[Path] = []
+    if sys.platform == 'win32':
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(0, 5, 0, 0, buf) == 0 and buf.value:  # CSIDL_PERSONAL
+                candidates.append(Path(buf.value) / CAPTURE_SUBPATH)
+        except (AttributeError, OSError):
+            pass
+    home = Path.home()
+    for base in (home / 'Documents', home / 'OneDrive' / 'Documents', home / 'OneDrive' / 'Documentos'):
+        p = base / CAPTURE_SUBPATH
+        if p not in candidates:
+            candidates.append(p)
+    env_od = os.environ.get('OneDrive')
+    if env_od:
+        for leaf in ('Documents', 'Documentos'):
+            p = Path(env_od) / leaf / CAPTURE_SUBPATH
+            if p not in candidates:
+                candidates.append(p)
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return candidates[0] if candidates else None
 
 
 @dataclass
@@ -114,6 +145,8 @@ class RuntimeCapture:
     light: list = field(default_factory=list)
     medium: list = field(default_factory=list)
     captured_utc: str = ''
+    all_plugins: list = field(default_factory=list)   # optional global load order (when recorded by capture)
+    plugin_hashes: dict = field(default_factory=dict)  # optional plugin name -> sha256
 
     @classmethod
     def from_dict(cls, d: dict) -> 'RuntimeCapture':
@@ -125,7 +158,8 @@ class RuntimeCapture:
         anchor = d.get('anchor')
         return cls(d['name'], d['kind'], RuntimeRef.from_dict(anchor) if anchor else None,
                    [RuntimeRef.from_dict(r) for r in d.get('refs', [])],
-                   lo.get('full', []), lo.get('small', []), lo.get('medium', []), d.get('captured_utc', ''))
+                   lo.get('full', []), lo.get('small', []), lo.get('medium', []), d.get('captured_utc', ''),
+                   list(lo.get('all', ())), dict(d.get('plugin_hashes', {})))
 
     @classmethod
     def load(cls, path) -> 'RuntimeCapture':
@@ -155,14 +189,16 @@ class RuntimeCapture:
         then medium, then light slots.
         """
         names = list(dict.fromkeys(n for n in self.full + self.medium + self.light if n))
-        if not order:
+        effective = order if order is not None else (self.all_plugins or None)
+        if not effective:
             return names
-        rank = {n.lower(): i for i, n in enumerate(order)}
+        rank = {n.lower(): i for i, n in enumerate(effective)}
         slot = {n: i for i, n in enumerate(names)}
         return sorted(names, key=lambda n: (n.lower() in rank, rank.get(n.lower(), slot[n])))
 
     # -- queries ----------------------------------------------------------------------------------
-    def select(self, sections=None, created_only=False, include_actors=False) -> list:
+    def select(self, sections=None, created_only=False, include_actors=False,
+               exclude_packin_children: bool = False) -> list:
         out = []
         for r in self.refs:
             if r.form_id == PLAYER_REF or r.deleted:
@@ -174,6 +210,8 @@ class RuntimeCapture:
             if created_only and not r.created:
                 continue
             if not include_actors and r.base is not None and r.base.type_name == 'NPC_':
+                continue
+            if exclude_packin_children and r.source_packin is not None:
                 continue
             out.append(r)
         return out
@@ -192,7 +230,8 @@ class RuntimeCapture:
 
     # -- conversion -------------------------------------------------------------------------------
     def to_blueprint(self, sections=None, created_only=False, include_actors=False,
-                     convention=STARFIELD_CONVENTION, report: ConversionReport | None = None) -> Blueprint:
+                     convention=STARFIELD_CONVENTION, report: ConversionReport | None = None,
+                     exclude_packin_children: bool = False) -> Blueprint:
         """Blueprint of the selected references, transforms relative to the capture anchor."""
         report = report if report is not None else ConversionReport()
         anchor = Transform(convention=convention)
@@ -200,7 +239,8 @@ class RuntimeCapture:
             a = self.anchor
             anchor = Transform(a.position, a.rotation, 1.0, convention)
         nodes = []
-        for r in self.select(sections, created_only, include_actors):
+        for r in self.select(sections, created_only, include_actors,
+                             exclude_packin_children=exclude_packin_children):
             base = self.form_key(r.base.form_id) if r.base else None
             if base is None:
                 why = 'base created in save' if r.base and r.base.form_id >> 24 == 0xFF else 'base not resolvable'

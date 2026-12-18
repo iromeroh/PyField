@@ -19,10 +19,15 @@ import re
 from pathlib import Path
 
 SIG = r'[A-Z0-9_]{3}[A-Z0-9_]'
-CALL_WITH_SIG = re.compile(r'\b(wb\w+)\(\s*(' + SIG + r')\s*(?:\)|,\s*(?:\'((?:[^\']|\'\')*)\')?)')
+CALL_WITH_SIG = re.compile(
+    r'\b(wb\w+)\(\s*(?:Self\s*,\s*)?(' + SIG + r')\s*(?:\)|,\s*(?:\'((?:[^\']|\'\')*)\')?)'
+)
 IDENT = re.compile(r'\b(wb\w+)\b(?!\s*\()')
 FUNC_CALL = re.compile(r'\b(wb\w+)\s*\(')
-RECORD_START = re.compile(r'\bwb(?:Ref)?Record\(\s*(' + SIG + r')\s*,\s*\'((?:[^\']|\'\')*)\'')
+RECORD_START = re.compile(
+    r'\b(?:wb(?:Ref)?Record|Register(?:Ref)?RecordDef)\(\s*(' + SIG + r')\s*,\s*\'((?:[^\']|\'\')*)\''
+)
+PASCAL_BLOCK_TOKEN = re.compile(r"'(?:''|[^'])*'|\b(begin|case|try|end)\b", re.I)
 
 LEAF_KIND = {
     'wbString': 'zstring', 'wbStringKC': 'zstring', 'wbStringLC': 'zstring', 'wbStringScript': 'zstring',
@@ -78,29 +83,82 @@ def strip_comments(text: str) -> str:
     return ''.join(out)
 
 
-def collect_definitions(text: str) -> dict[str, str]:
-    """Variable assignments `wbX := ...;` and function bodies `function wbX(...)...end;`."""
-    defs = {}
-    for m in re.finditer(r'\b(wb\w+)\s*:=\s*', text):
-        start = m.end()
-        # assignment ends at the first ';' at paren depth 0
-        depth, i = 0, start
-        while i < len(text):
-            c = text[i]
-            if c in '([':
+def _scan_begin_end(text: str, start: int) -> tuple[int, int] | None:
+    """Find the first `begin ... end` block from `start`, nesting `begin`/`case`/`try`."""
+    depth = 0
+    begin_pos = None
+    for m in PASCAL_BLOCK_TOKEN.finditer(text, start):
+        kw = m.group(1)
+        if not kw:
+            continue
+        k = kw.lower()
+        if k == 'begin':
+            if begin_pos is None:
+                begin_pos = m.start()
+            depth += 1
+        elif k in ('case', 'try'):
+            if begin_pos is not None:
                 depth += 1
-            elif c in ')]':
+        elif k == 'end':
+            if begin_pos is not None:
                 depth -= 1
-            elif c == "'":
-                i = text.find("'", i + 1)
-                if i < 0:
+                if depth == 0:
+                    return begin_pos, m.end()
+    return None
+
+
+def collect_definitions(text: str) -> dict[str, str]:
+    """Variable assignments `wbX := ...;` and function bodies `function [Class.]wbX(...)...end;`."""
+    defs: dict[str, str] = {}
+    impl = re.search(r'\bimplementation\b', text, re.I)
+    impl_text = text[impl.end():] if impl else text
+    for m in re.finditer(r'\b(wb\w+)\s*:=\s*', impl_text):
+        start = m.end()
+        if re.match(r'(?:function|procedure)\b', impl_text[start:], re.I):
+            span = _scan_begin_end(impl_text, start)
+            if span is None:
+                continue
+            body = impl_text[span[0]:span[1]]
+        else:
+            # assignment ends at the first ';' at paren depth 0
+            depth, i = 0, start
+            while i < len(impl_text):
+                c = impl_text[i]
+                if c in '([':
+                    depth += 1
+                elif c in ')]':
+                    depth -= 1
+                elif c == "'":
+                    i += 1
+                    while i < len(impl_text):
+                        if impl_text[i] == "'":
+                            if i + 1 < len(impl_text) and impl_text[i + 1] == "'":
+                                i += 2
+                                continue
+                            break
+                        i += 1
+                elif c == ';' and depth <= 0:
                     break
-            elif c == ';' and depth <= 0:
-                break
-            i += 1
-        defs.setdefault(m.group(1), text[start:i])
-    for m in re.finditer(r'\bfunction\s+(wb\w+)\s*(\([^)]*\))?\s*:\s*\w+\s*;(.*?)\bend\s*;', text, flags=re.S):
-        defs.setdefault(m.group(1), m.group(3))
+                i += 1
+            body = impl_text[start:i]
+        if body.strip().lower() == 'nil':
+            continue
+        defs.setdefault(m.group(1), body)
+    fn_re = re.compile(
+        r'\bfunction\s+(?:[A-Za-z_]\w*\.)?(wb\w+)\s*(?:\([^)]*\))?\s*:\s*\w+\s*;', re.I
+    )
+    for m in fn_re.finditer(impl_text):
+        if re.match(r'\s*forward\b', impl_text[m.end():], re.I):
+            continue
+        span = _scan_begin_end(impl_text, m.end())
+        if span is None:
+            continue
+        name = m.group(1)
+        body = impl_text[span[0]:span[1]]
+        if name in defs:
+            defs[name] = defs[name] + '\n' + body
+        else:
+            defs[name] = body
     return defs
 
 
@@ -132,6 +190,60 @@ def members(body: str, defs: dict, seen=frozenset(), depth=0) -> list[dict]:
     return out
 
 
+def extract_ctda_formid_params(text: str) -> dict | None:
+    """Extract condition function indices whose param1/param2 hold FormIDs (SF1-style table)."""
+    m_enum = re.search(r'\bTConditionParameterType\s*=\s*\(([^)]*)\)', text, re.S)
+    m_arr = re.search(r'\bwbConditionParameters\s*:=\s*\[', text)
+    if not m_enum or not m_arr:
+        return None
+    pt_names = re.findall(r'\b(pt\w+)\b', m_enum.group(1))
+    arr_end = matching_paren(text, m_arr.end() - 1)
+    # Split top-level entries of wbConditionParameters [...]
+    entries: list[str] = []
+    depth, cur = 0, []
+    for ch in text[m_arr.end():arr_end]:
+        if ch in '([':
+            depth += 1
+        elif ch in ')]':
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            entries.append(''.join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    if cur:
+        entries.append(''.join(cur).strip())
+    # wbConditionParameters[0] is Unknown; Succ(ord(pt)) maps pt_names[i] -> entries[i + 1]
+    formid_pts = {
+        pt for i, pt in enumerate(pt_names)
+        if i + 1 < len(entries) and re.match(r'^wbFormID\w*\(', entries[i + 1], re.I)
+    }
+    alias_pts = {'ptReference', 'ptActor', 'ptPackage'} & formid_pts
+    p1, p2, a1, a2 = set(), set(), set(), set()
+    fn_re = re.compile(r'\bIndex\s*:\s*(\d+)\s*;\s*Name\s*:\s*\'[^\']*\'([^)]*)\)', re.S)
+    for m in fn_re.finditer(text):
+        idx = int(m.group(1))
+        rest = m.group(2)
+        m1 = re.search(r'\bParamType1\s*:\s*(pt\w+)', rest)
+        m2 = re.search(r'\bParamType2\s*:\s*(pt\w+)', rest)
+        if m1 and m1.group(1) in formid_pts:
+            p1.add(idx)
+            if m1.group(1) in alias_pts:
+                a1.add(idx)
+        if m2 and m2.group(1) in formid_pts:
+            p2.add(idx)
+            if m2.group(1) in alias_pts:
+                a2.add(idx)
+    if not p1 and not p2:
+        return None
+    return {
+        'param1': sorted(p1),
+        'param2': sorted(p2),
+        'alias_overridable_param1': sorted(a1),
+        'alias_overridable_param2': sorted(a2),
+    }
+
+
 def extract(path: Path, common: list[Path] = ()) -> dict:
     text = strip_comments(path.read_text(encoding='utf-8', errors='replace'))
     defs = collect_definitions(text)
@@ -147,8 +259,12 @@ def extract(path: Path, common: list[Path] = ()) -> dict:
         mem = members(body, defs)
         # drop nested element-level SIG-looking calls that are not record members: keep first occurrence order
         records[sig] = {'name': name, 'members': mem}
-    return {'source': [path.name] + [c.name for c in common],
-            'license': 'MPL-2.0 (derived from xEdit definitions)', 'records': records}
+    out = {'source': [path.name] + [c.name for c in common],
+           'license': 'MPL-2.0 (derived from xEdit definitions)', 'records': records}
+    ctda = extract_ctda_formid_params(text)
+    if ctda is not None:
+        out['ctda_formid_params'] = ctda
+    return out
 
 
 def main():

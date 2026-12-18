@@ -1,6 +1,6 @@
 """Typed Starfield record schemas (first verified subset).
 
-Each layout is taken from xEdit's wbDefinitionsSF1.pas (dev-4.1.6, sha256 9f01921a…)
+Each layout is taken from xEdit's wbDefinitionsSF1.pas (dev-4.1.6, sha256 24a48ccd…)
 and checked by `tools/validate_schemas.py`, which decodes and re-encodes every typed
 member of every record of these types in the installed masters and requires
 byte-identical output. Members not listed here are preserved untouched.
@@ -61,6 +61,32 @@ LINKED_REF = Struct([('keyword', FormLink('KYWD', 'REFR', 'ACHR')), ('reference'
                     optional_from=1)
 ENABLE_PARENT = Struct([('reference', FormLink('REFR', 'ACHR')), ('flags', U8), ('unused', Bytes(3))])
 CONTAINER_ITEM = Struct([('item', FormLink()), ('count', I32)])
+TELEPORT = Struct([('destination', FormLink('REFR')), ('position', vec3()), ('rotation', vec3()),
+                   ('flags', U32), ('transition', FormLink())])
+LIGHT_REF_DATA = Struct([('fov_offset', F32), ('fade_offset', F32), ('end_distance_cap', F32),
+                         ('shadow_depth_bias', F32), ('unknown1', F32), ('unknown2', F32), ('tail', Bytes(8))])
+LIGHT_DATA = Struct([
+    ('time', I32),
+    ('radius', F32),
+    ('color', rgba()),
+    ('flags', U32),
+    ('falloff_exponent', F32),
+    ('fov', F32),
+    ('near_clip', F32),
+    ('period', F32),
+    ('intensity_amplitude', F32),
+    ('movement_amplitude', F32),
+    ('value', U32),
+    ('weight', F32),
+    ('temperature_raw', U32),
+    ('power', U32),
+    ('light_type', U8),
+    ('tail_57', Bytes(7)),
+    ('exposure_min', F32),
+    ('exposure_max', F32),
+    ('fade', F32),
+])
+COBJ_COMPONENT = Struct([('item', FormLink()), ('count', U32), ('unknown', U32)])
 
 
 def placed_common(base_targets):
@@ -143,9 +169,13 @@ SCHEMAS = [
         Member('ONAM', 'contains_only_filter', FormLink('FLST')),
     ], regions=[components_after('ODTY'), DESTRUCTION_STAGE, OBJECT_TEMPLATES], evidence=EVIDENCE),
 
-    RecordSchema('REFR', 'Placed Object', placed_common(()),
-                 header_flags={10: 'Persistent', 11: 'Initially Disabled'},
-                 regions=[components_after('EDID')], evidence=EVIDENCE),
+    RecordSchema('REFR', 'Placed Object', [
+        *placed_common(())[:-1],
+        Member('XTEL', 'teleport', TELEPORT, doc='door teleport destination and landing transform'),
+        Member('XLIG', 'light_data', LIGHT_REF_DATA, doc='per-reference light overrides'),
+        placed_common(())[-1],
+    ], header_flags={10: 'Persistent', 11: 'Initially Disabled'},
+        regions=[components_after('EDID')], evidence=EVIDENCE),
 
     RecordSchema('ACHR', 'Placed NPC', class_name='PlacedNPC', members=[
         *placed_common(('NPC_',))[:2],
@@ -208,6 +238,7 @@ SCHEMAS = [
         EDID(),
         Member('DESC', 'description', LString()),
         Member('BNAM', 'workbench_keyword', FormLink('KYWD')),
+        Member('FVPA', 'components', Array(COBJ_COMPONENT), doc='crafting ingredients'),
         Member('CNAM', 'created_object', FormLink()),
         Member('NNAM', 'amount_produced', U16),
         Member('SNAM', 'menu_priority', F32),
@@ -218,9 +249,83 @@ SCHEMAS = [
         Member('JNAM', 'max_build_count', FormLink('GLOB')),
         Member('FNAM', 'recipe_filters', Array(FormLink('KYWD'))),
     ], header_flags={26: 'Outpost list recipe'}, evidence=EVIDENCE),
+
+    RecordSchema('LIGH', 'Light', [
+        EDID(), OBND(), ODTY(),
+        Member('DEFL', 'default_layer', FormLink('LAYR')),
+        MODL(), FLLD(),
+        *KEYWORDS(),
+        FULL(),
+        Member('DAT2', 'data', LIGHT_DATA, required=True, doc='76-byte Starfield light data'),
+        Member('LLLD', 'light_layer_data', U32),
+        Member('FVLD', 'volumetric_intensity', F32),
+    ], regions=[components_after('ODTY'), DESTRUCTION_STAGE], evidence=EVIDENCE),
+
+    RecordSchema('MESG', 'Message', [
+        EDID(),
+        Member('DESC', 'description', LString()),
+        FULL(),
+        Member('INAM', 'icon', FormLink()),
+        Member('QNAM', 'owner_quest', FormLink('QUST')),
+        Member('DNAM', 'flags', U32),
+        Member('TNAM', 'display_time', U32),
+        Member('SNAM', 'swf', ZString()),
+        Member('BNAM', 'cancel_index', U32),
+        Member('NNAM', 'short_title', LString()),
+        Member('ITXT', 'buttons', LString(), repeat=True),
+    ], regions=[components_after('EDID')], evidence=EVIDENCE),
+
+    RecordSchema('AVIF', 'Actor Value Information', class_name='ActorValue', members=[
+        EDID(), FULL(),
+        Member('NLDT', 'context_notes', ZString()),
+        Member('ANAM', 'abbreviation', LString()),
+        Member('NAM0', 'default_value', F32),
+        Member('AVFL', 'flags', U32),
+        Member('NAM1', 'value_type', U32),
+        Member('NAM2', 'min_value', F32),
+        Member('NAM3', 'max_value', F32),
+    ], regions=[components_after('EDID')], evidence=EVIDENCE),
+
+    RecordSchema('TMLM', 'Terminal Menu', [
+        EDID(), FULL(),
+        Member('TMVT', 'show_body_text', U32),
+        Member('DNAM', 'button_style', U8),
+        Member('SNAM', 'style', U32),
+        Member('INAM', 'header_text', LString()),
+        Member('BSIZ', 'body_count', U32),
+        Member('BTXT', 'body_texts', LString(), repeat=True),
+        Member('TPLT', 'uses_templated_text', U8, repeat=True),
+        Member('ISIZ', 'item_count', U32),
+    ], regions=[components_after('EDID')], evidence=EVIDENCE),
+
+    RecordSchema('TERM', 'Terminal', [
+        EDID(), OBND(), ODTY(),
+        FULL(), MODL(), FLLD(),
+        *KEYWORDS(),
+        Member('DNAM', 'menu', FormLink('TMLM')),
+        Member('PNAM', 'marker_model', FormLink()),
+    ], regions=[components_after('ODTY'), DESTRUCTION_STAGE, OBJECT_TEMPLATES], evidence=EVIDENCE),
+
+    RecordSchema('GPOF', 'Gameplay Option', [
+        EDID(),
+        Member('NNAM', 'name', LString()),
+        Member('DNAM', 'description', LString()),
+        Member('TNAM', 'option_type', U8),
+        *KEYWORDS(),
+    ], regions=[components_after('EDID')], evidence=EVIDENCE),
+
+    RecordSchema('GPOG', 'Gameplay Option Group', [
+        EDID(),
+        Member('NNAM', 'name', LString()),
+        Member('BNAM', 'is_root', U8),
+    ], regions=[components_after('EDID')], evidence=EVIDENCE),
 ]
 
-COUNTERS = {('MISC', 'KSIZ'): 'KWDA', ('CONT', 'KSIZ'): 'KWDA', ('NPC_', 'KSIZ'): 'KWDA', ('CONT', 'COCT'): 'CNTO'}
+COUNTERS = {
+    ('MISC', 'KSIZ'): 'KWDA', ('CONT', 'KSIZ'): 'KWDA', ('NPC_', 'KSIZ'): 'KWDA',
+    ('LIGH', 'KSIZ'): 'KWDA', ('TERM', 'KSIZ'): 'KWDA', ('GPOF', 'KSIZ'): 'KWDA',
+    ('CONT', 'COCT'): 'CNTO',
+}
 
 _INVENTORY_PATH = Path(__file__).with_name('data') / 'xedit_sf1_inventory.json'
 

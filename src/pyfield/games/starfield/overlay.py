@@ -42,6 +42,10 @@ APOLLO_BLOCK = FormKey(SF, 0x2F3D0D)            # OverlayBlockLC159World
 APOLLO_TERRAIN = 'terrain/lc159world.btd'
 APOLLO_MAP_MARKER = FormKey(SF, 0x15EB88)       # linked (no keyword) to its landing heading marker
 XMARKER_HEADING = FormKey(SF, 0x000034)
+MAP_MARKER_REF_TYPE = FormKey(SF, 0x02271F)     # MapMarkerRefType (LCRT)
+SHIP_LANDING_REF_TYPE = FormKey(SF, 0x009105)   # ShipLandingMarkerRefType (LCRT)
+SHIP_LANDING_LARGE_REF_TYPE = FormKey(SF, 0x009102)  # ShipLandingMarkerRefType_Large (LCRT)
+LCSR_ENTRY = struct.Struct('<IIIhhI')           # ref_type, ref, container, grid_y, grid_x, 0xFFFFFFFF
 
 WORLD_DROP = {'EDID', 'RNAM', 'OFST', 'CLSZ'}  # large-reference grid and offset tables describe the template's refs
 LOCATION_KEEP = {'KSIZ', 'KWDA', 'DATA', 'PNAM', 'RNAM', 'ANAM', 'TNAM', 'XNAM', 'YNAM'}
@@ -412,15 +416,35 @@ def build_overlay(tx, load_order, site: OverlaySite, terrain: BtdFile, cells=Non
     return result
 
 
+def add_location_special_ref(plugin, location_node: RecordNode, ref_type: FormKey, ref: FormKey,
+                             container: FormKey, grid: tuple[int, int] = (0, 0)):
+    """Append a 20-byte `LCSR` entry to a `LCTN` record (deduplicated; Starfield grid byte order is y, x)."""
+    codec = plugin.codec
+    gx, gy = grid
+    entry = LCSR_ENTRY.pack(codec.encode(ref_type), codec.encode(ref), codec.encode(container), gy, gx, 0xFFFFFFFF)
+    fields = list(location_node.fields)
+    idx = next((i for i, f in enumerate(fields) if f.signature == 'LCSR'), None)
+    if idx is not None:
+        raw = bytes(fields[idx].data)
+        if any(raw[i:i + LCSR_ENTRY.size] == entry for i in range(0, len(raw), LCSR_ENTRY.size)):
+            return
+        fields[idx] = Subrecord('LCSR', raw + entry)
+    else:
+        at = 1 if fields and fields[0].signature == 'EDID' else 0
+        fields.insert(at, Subrecord('LCSR', entry))
+    location_node.fields = fields
+
+
 def place_map_marker(tx, load_order, result: OverlayResult, name: str, marker_at, landing_at, landing_yaw=0.0):
     """Map marker (copied from Apollo's, enabled) linked to a heading marker where the ship lands.
 
-    Both are persistent references in the worldspace's persistent cell. Positions are (x, y, z) metres.
+    Both are persistent references in the worldspace's persistent cell, and the map marker is registered
+    in the overlay location's `LCSR` (`MapMarkerRefType`). Positions are (x, y, z) metres.
     """
     plugin = tx.plugin
     pcell = plugin.get(result.persistent_cell)
-    from ...scene.compile import _children_group
-    group = _children_group(plugin, pcell, 8)
+    from ...scene.compile import cell_children_group
+    group = cell_children_group(plugin, pcell, 8)
     marker_t = defining(load_order, APOLLO_MAP_MARKER)
 
     def ref(fields, flags):
@@ -446,6 +470,10 @@ def place_map_marker(tx, load_order, result: OverlayResult, name: str, marker_at
             f = Subrecord('DATA', data(marker_at))
         fields.append(f)
     marker = ref(fields, 0x400)                                  # persistent, not initially disabled
+    if result.location is not None and result.world is not None:
+        grid = (math.floor(marker_at[0] / 100.0), math.floor(marker_at[1] / 100.0))
+        add_location_special_ref(plugin, result.location.node, MAP_MARKER_REF_TYPE, marker,
+                                 result.world.form_key, grid)
     result.markers.update(map_marker=marker, landing=landing)
     return marker, landing
 

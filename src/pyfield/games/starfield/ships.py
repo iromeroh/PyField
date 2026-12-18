@@ -194,20 +194,24 @@ def blueprint_from_parts(parts) -> list[BlueprintPart]:
 
 
 # -- ship record ------------------------------------------------------------------------------------
-def build_ship(tx, template_view, parts, editor_id: str, name: str, drop=DROP_FROM_TEMPLATE, load_order=None,
+def build_ship(tx, template_view, parts, editor_id: str, name: str, drop=None, load_order=None,
                drop_components=DROP_COMPONENTS):
     """New GBFM in tx's plugin: the template's components with this blueprint and name.
 
     The template may come from any plugin: its FormIDs are re-encoded for the target (remap.py; an
     override from e.g. BlueprintShips-Starfield.esm numbers its own forms 01xxxxxx, which copied raw
     pointed at the new plugin and hung PlaceShipAtMe on 2026-10-16). Masters are added before the record
-    is created. parts=None keeps the template's own blueprint; `drop` lists template subrecords left out
-    (stored navmesh/traversals by default: they describe the template's layout). `drop_components` removes whole
-    template components: BGSFormLinkData_Component links quest templates to pre-built exterior/interior cells
-    (SpaceshipLinkedExterior/Interior), which the game shows instead of the blueprint (2026-10-18: a rebuilt
-    ship looked exactly like the Frontier in the world while the ship editor showed its own blueprint).
+    is created. `parts=None` keeps the template's own blueprint. `drop` lists template subrecords left
+    out: when omitted, defaults to `DROP_FROM_TEMPLATE` (`NVNM`/`STRD`) only when `parts` replaces the
+    blueprint; cloning a template with `parts=None` preserves its navmesh so NPCs can walk aboard.
+    `drop_components` removes whole template components: BGSFormLinkData_Component links quest templates
+    to pre-built exterior/interior cells (SpaceshipLinkedExterior/Interior), which the game shows instead
+    of the blueprint (2026-10-18: a rebuilt ship looked exactly like the Frontier in the world while the
+    ship editor showed its own blueprint).
     """
     from ...remap import plan_remap
+    if drop is None:
+        drop = DROP_FROM_TEMPLATE if parts is not None else frozenset()
     plugin = tx.plugin
     source = template_view.plugin
     fields, component = [], None

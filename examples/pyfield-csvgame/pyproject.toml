@@ -7,7 +7,7 @@ name = "pyfield-csvgame"
 version = "0.1.0"
 description = "Reference third-party PyField adapter (an invented 'CSV game' format)."
 requires-python = ">=3.11"
-dependencies = ["pyfield>=0.2.0.dev0,<0.3"]
+dependencies = ["pyfield-esm>=0.3.0,<0.4"]
 
 # PyField discovers adapters through this entry-point group.
 [project.entry-points."pyfield.adapters"]

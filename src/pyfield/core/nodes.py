@@ -116,6 +116,42 @@ class RecordNode:
     def get_all(self, signature: str) -> list[Subrecord]:
         return [f for f in self.fields if f.signature == signature]
 
+    def set_field(self, signature: str, data: bytes, *, before=None, after=None) -> Subrecord:
+        """Replace the first subrecord matching `signature`, or insert it (optionally before/after anchor tags)."""
+        fields = self.fields
+        for i, f in enumerate(fields):
+            if f.signature == signature:
+                sub = Subrecord(signature, bytes(data))
+                fields[i] = sub
+                return sub
+        sub = Subrecord(signature, bytes(data))
+        if before is not None:
+            anchors = {before} if isinstance(before, str) else set(before)
+            at = next((i for i, f in enumerate(fields) if f.signature in anchors), len(fields))
+            fields.insert(at, sub)
+        elif after is not None:
+            anchors = {after} if isinstance(after, str) else set(after)
+            pos = max((i for i, f in enumerate(fields) if f.signature in anchors), default=-1)
+            fields.insert(pos + 1 if pos >= 0 else len(fields), sub)
+        else:
+            fields.append(sub)
+        return sub
+
+    def remove_field(self, signature: str, *, all: bool = False) -> int:
+        """Remove the first (or all, when `all=True`) subrecord(s) with `signature`. Returns count removed."""
+        fields = self.fields
+        if all:
+            kept = [f for f in fields if f.signature != signature]
+            removed = len(fields) - len(kept)
+            if removed:
+                self._fields = kept
+            return removed
+        for i, f in enumerate(fields):
+            if f.signature == signature:
+                del fields[i]
+                return 1
+        return 0
+
     @property
     def editor_id(self) -> str | None:
         sig = self.spec.editor_id_signature

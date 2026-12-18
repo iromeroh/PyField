@@ -430,3 +430,54 @@ def encode_fragments(fr: Fragments) -> bytes:
                 for p in s.properties:
                     _property(w, p)
     return bytes(w)
+
+
+# -- convenience builders -------------------------------------------------------------------------
+
+def script_vmad(script_name: str, properties=(), *, version: int = 6, status: int = 0) -> Vmad:
+    """Single-script VMAD (the common case for quests, terminals, weapons, activators)."""
+    return Vmad(version=version, object_format=2, scripts=[Script(script_name, status, list(properties))])
+
+
+def perk_fragment_vmad(script_name: str, fragments, *, properties=(), scripts=(),
+                       version: int = 6, fragment_version: int = 3) -> Vmad:
+    """PERK VMAD with entry fragments `[(entry_index, function_name), ...]`."""
+    fr = Fragments(
+        'PERK', (fragment_version,), Script(script_name, 0, list(properties)),
+        [Fragment((int(idx), 0, 1), script_name, fn) for idx, fn in fragments],
+    )
+    return Vmad(version=version, object_format=2, scripts=list(scripts), fragments=fr)
+
+
+def terminal_fragment_vmad(script_name: str, fragments, *, signature: str = 'TMLM', properties=(),
+                           scripts=(), version: int = 6, fragment_version: int = 3) -> Vmad:
+    """TMLM/TERM VMAD with item fragments `[(item_index, function_name), ...]`."""
+    if signature not in ('TMLM', 'TERM'):
+        raise VmadError(f'expected TMLM or TERM, got {signature!r}')
+    fr = Fragments(
+        signature, (fragment_version,), Script(script_name, 0, list(properties)),
+        [Fragment((int(idx), 0, 1), script_name, fn) for idx, fn in fragments],
+    )
+    return Vmad(version=version, object_format=2, scripts=list(scripts), fragments=fr)
+
+
+def info_fragment_vmad(script_name: str, *, begin: str | None = None, end: str | None = None,
+                       properties=(), scripts=(), version: int = 6, fragment_version: int = 3) -> Vmad:
+    """INFO VMAD with optional `begin` (flag 0x01) and/or `end` (flag 0x02) dialogue fragments."""
+    flags = (0x01 if begin else 0) | (0x02 if end else 0)
+    frags = []
+    if begin:
+        frags.append(Fragment((1,), script_name, begin))
+    if end:
+        frags.append(Fragment((1,), script_name, end))
+    fr = Fragments('INFO', (fragment_version, flags), Script(script_name, 0, list(properties)), frags)
+    return Vmad(version=version, object_format=2, scripts=list(scripts), fragments=fr)
+
+
+def quest_fragment_vmad(script_name: str | None, stages=(), aliases=(), *, properties=(),
+                        scripts=(), version: int = 6, fragment_version: int = 3) -> Vmad:
+    """QUST VMAD with optional stage fragments `[(stage, stage_index, fn_name), ...]` and `QuestAlias` entries."""
+    frags = [Fragment((int(stage), 0, int(idx), 1), script_name or '', fn) for stage, idx, fn in stages]
+    frag_script = Script(script_name, 0, list(properties)) if script_name else None
+    fr = Fragments('QUST', (fragment_version, len(frags)), frag_script, frags, aliases=list(aliases))
+    return Vmad(version=version, object_format=2, scripts=list(scripts), fragments=fr)

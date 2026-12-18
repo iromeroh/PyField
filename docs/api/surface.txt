@@ -139,6 +139,8 @@ class RecordNode
   def nbytes(self) -> 'int'
   classmethod new(cls, spec: 'FormatSpec', signature: 'str', form_id: 'int', fields=(), flags=0, header_tail=b'')
   def plain_body(self) -> 'bytes'
+  def remove_field(self, signature: 'str', *, all: 'bool' = False) -> 'int'
+  def set_field(self, signature: 'str', data: 'bytes', *, before=None, after=None) -> 'Subrecord'
   property signature
   def to_bytes(self) -> 'bytes'
 class Report
@@ -161,11 +163,14 @@ class Transaction
   def __enter__(self)
   def __exit__(self, exc_type, exc, tb)
   def __init__(self, plugin)
+  def clone_record(self, source_view, editor_id: 'str | None' = None, *, flags: 'int | None' = None, local_id: 'int | None' = None, drop=(), load_order=None, accept_unverified=(), owner=None, kind: 'int | None' = None, subkind: 'int | None' = None)
   def commit(self, path=None, *, load_order=None, validate: 'bool' = True, backup_dir=None)
+  def ensure_child_group(self, owner, kind: 'int', subkind: 'int | None' = None) -> 'GroupNode'
   def ensure_master(self, name: 'str', kind: 'str')
-  def new_record(self, signature: 'str', editor_id: 'str | None' = None, flags: 'int' = 0, **values)
+  def new_child_record(self, owner, signature: 'str', editor_id: 'str | None' = None, flags: 'int' = 0, *, kind: 'int', subkind: 'int | None' = None, local_id: 'int | None' = None, **values)
+  def new_record(self, signature: 'str', editor_id: 'str | None' = None, flags: 'int' = 0, *, local_id: 'int | None' = None, **values)
   def override(self, source_view, load_order=None, accept_unverified=())
-  def remove(self, view)
+  def remove(self, view, *, cascade_empty: 'bool' = True)
   def rollback(self)
 class TransactionError(PyFieldError)
 class TypedRecord

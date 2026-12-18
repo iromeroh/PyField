@@ -39,6 +39,7 @@ class NewInteriorCell:
     editor_id: str
     template: FormKey                 # vanilla interior cell whose lighting/data fields are copied
     name: str | None = None
+    unique: bool = False              # set header flag 0x4 (Is Unique); required for orbital space cells
 
 
 @dataclass
@@ -86,7 +87,7 @@ class CompileResult:
 
 # -- helpers ------------------------------------------------------------------------------------
 
-def _children_group(plugin, cell_node: RecordNode, kind: int) -> GroupNode:
+def cell_children_group(plugin, cell_node: RecordNode, kind: int) -> GroupNode:
     """The cell's persistent (8) or temporary (9) child group, created after the CELL if missing."""
     container = cell_node.parent
     siblings = container.children
@@ -107,7 +108,10 @@ def _children_group(plugin, cell_node: RecordNode, kind: int) -> GroupNode:
     return sub
 
 
-def _new_interior_cell(tx, target: NewInteriorCell, load_order, key: FormKey | None) -> RecordNode:
+_children_group = cell_children_group
+
+
+def new_interior_cell(tx, target: NewInteriorCell, load_order, key: FormKey | None = None) -> RecordNode:
     plugin = tx.plugin
     tpl = load_order.resolve(target.template)
     if tpl is None or tpl.signature != 'CELL':
@@ -128,7 +132,8 @@ def _new_interior_cell(tx, target: NewInteriorCell, load_order, key: FormKey | N
     edid = plugin.spec.editor_id_signature
     fields = [Subrecord(edid, target.editor_id.encode() + b'\0')]
     fields += [Subrecord(f.signature, f.data) for f in tpl.node.fields if f.signature not in (edid, 'FULL', 'XOWN', 'XRNK', 'XLCN')]
-    node = RecordNode.new(plugin.spec, 'CELL', raw, fields, tpl.node.flags & ~0x4, tpl.node.header_tail)
+    cell_flags = (tpl.node.flags | 0x4) if target.unique else (tpl.node.flags & ~0x4)
+    node = RecordNode.new(plugin.spec, 'CELL', raw, fields, cell_flags, tpl.node.header_tail)
     top = plugin.top_group('CELL', create=True)
     local = key.local_id
     tail = bytes(plugin.spec.group_header_size - 16)
@@ -146,6 +151,9 @@ def _new_interior_cell(tx, target: NewInteriorCell, load_order, key: FormKey | N
     if target.name and not plugin.is_localized:
         view.name = target.name
     return node
+
+
+_new_interior_cell = new_interior_cell
 
 
 def _resolve_cell(tx, target, load_order, lock: SceneLock, result: CompileResult) -> RecordNode:

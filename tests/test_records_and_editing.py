@@ -294,3 +294,94 @@ def test_adding_full_master_after_own_records_is_refused(lo):
     assert mod.masters == ['Master.esm']
     mod.add_master('Tiny.esm', 'small')              # small masters do not shift the prefix
     assert mod.masters == ['Master.esm', 'Tiny.esm']
+
+
+def test_record_node_set_field_and_remove_field(lo):
+    m = lo.plugin('Master.esm')
+    node = m.find(0x801)
+    # replace in place
+    node.set_field('MODL', b'Meshes\\new.nif\0')
+    assert node.get('MODL').data == b'Meshes\\new.nif\0'
+    # insert before anchor
+    node.set_field('FULL', b'Label\0', before='MODL')
+    sigs = [f.signature for f in node.fields]
+    assert sigs.index('FULL') == sigs.index('MODL') - 1
+    # insert after anchor
+    node.set_field('DESC', b'Notes\0', after=('FULL', 'MODL'))
+    sigs = [f.signature for f in node.fields]
+    assert sigs.index('DESC') == sigs.index('MODL') + 1
+    # remove_field (single and all)
+    node.fields.append(pyfield_sub('DESC', b'Extra\0'))
+    assert node.remove_field('DESC') == 1
+    assert len(node.get_all('DESC')) == 1
+    assert node.remove_field('DESC', all=True) == 1
+    assert node.remove_field('DESC') == 0
+
+
+def test_pinned_local_id_allocation_and_collision_guard(data_dir):
+    from pyfield import ResolutionError
+    p = Plugin.create('Pinned.esm', 'starfield', ['Master.esm'], flags=0x1)
+    p.set_master_kinds({'Master.esm': 'full'})
+    with p.transaction() as tx:
+        g1 = tx.new_record('GLOB', 'Pin_810', local_id=0x810, value=1.0)
+        g2 = tx.new_record('GLOB', 'Auto_Next', value=2.0)
+        g3 = tx.new_record('GLOB', 'Pin_805', local_id=0x805, value=3.0)
+        assert (g1.form_key.local_id, g2.form_key.local_id, g3.form_key.local_id) == (0x810, 0x811, 0x805)
+        with pytest.raises(ResolutionError, match='already in use'):
+            tx.new_record('GLOB', 'Dup', local_id=0x810, value=0.0)
+        with pytest.raises(ResolutionError, match='out of range'):
+            tx.new_record('GLOB', 'Zero', local_id=0, value=0.0)
+        report = tx.commit(data_dir / 'Pinned.esm')
+    assert report.ok
+
+
+def test_new_child_record_dial_info_cell_refr_and_safe_remove(lo, data_dir):
+    from pyfield import TransactionError
+    p = Plugin.create('Children.esm', 'starfield', ['Master.esm'], flags=0x1)
+    p.set_master_kinds({'Master.esm': 'full'})
+    with p.transaction() as tx:
+        # DIAL -> INFO (kind 7), pinned local IDs, no spurious top-level INFO group
+        dial = tx.new_record('DIAL', 'Test_Topic', local_id=0x900)
+        info = tx.new_child_record(dial, 'INFO', 'Test_Info', kind=7, local_id=0x901)
+        assert p.top_group('INFO') is None
+        assert info.node.parent.kind == 7 and info.node.parent.label_int == dial.form_id
+        # CELL -> persistent (8) and temporary (9) REFRs in canonical order (8 before 9)
+        cell = tx.new_record('CELL', 'Test_Cell', local_id=0x910)
+        cell.cell_flags = 1
+        tmp_ref = tx.new_child_record(cell, 'REFR', kind=6, subkind=9, local_id=0x912)
+        tmp_ref.base = FormKey('Master.esm', 0x801)
+        tmp_ref.placement = tmp_ref.schema.member('placement').codec.make(
+            position={'x': 0.0, 'y': 0.0, 'z': 0.0}, rotation={'x': 0.0, 'y': 0.0, 'z': 0.0})
+        pers_ref = tx.new_child_record(cell, 'REFR', 'Test_Pers', flags=0x400, kind=6, subkind=8, local_id=0x911)
+        pers_ref.base = FormKey('Master.esm', 0x801)
+        pers_ref.placement = tmp_ref.placement
+        cell_children = cell.node.parent.children[cell.node.parent.children.index(cell.node) + 1]
+        assert [g.kind for g in cell_children.groups()] == [8, 9]
+        # Removing owner with non-empty child group is refused
+        with pytest.raises(TransactionError, match='not empty'):
+            tx.remove(dial)
+        # Removing child first, then owner, cleans up the empty kind-7 group
+        tx.remove(info)
+        tx.remove(dial)
+        assert not any(g.kind == 7 for g in p.top_group('DIAL').groups())
+        report = tx.commit(data_dir / 'Children.esm', load_order=LoadOrder(lo.plugins + [p]))
+    assert report.ok
+
+
+def test_clone_record_same_plugin_and_remapped_cross_plugin(lo, data_dir):
+    # Reversed master layout: target lists Mod.esp before Master.esm
+    target = Plugin.create('Cloned.esm', 'starfield', ['Mod.esp', 'Master.esm'], flags=0x1)
+    target.set_master_kinds({'Mod.esp': 'full', 'Master.esm': 'full'})
+    src_stat = lo.resolve(FormKey('Master.esm', 0x801))
+    with target.transaction() as tx:
+        c1 = tx.clone_record(src_stat, 'Cloned_Stat', local_id=0xA00, drop=('ODTY',), load_order=lo)
+        assert c1.form_key == FormKey('Cloned.esm', 0xA00)
+        assert c1.editor_id == 'Cloned_Stat'
+        assert c1.node.get('ODTY') is None
+        assert c1.model == src_stat.model
+        assert c1.node.header_tail == src_stat.node.header_tail
+        # Clone from same plugin into a child group
+        c2 = tx.clone_record(c1, 'Cloned_Stat_2', flags=0x400)
+        assert c2.form_key == FormKey('Cloned.esm', 0xA01) and c2.node.flags == 0x400
+        report = tx.commit(data_dir / 'Cloned.esm', load_order=LoadOrder(lo.plugins + [target]))
+    assert report.ok

@@ -80,13 +80,30 @@ with plugin.transaction() as tx:                  # an exception inside rolls ev
     report = tx.commit('build/MyMod.esm', load_order=pyfield.LoadOrder(lo.plugins + [plugin]))
 ```
 
-- New FormIDs are above both the header's next ID and the highest existing own ID.
+- New FormIDs are above both the header's next ID and the highest existing own ID; pass
+  `local_id=0x810` to pin a save-safe FormID (collisions raise `ResolutionError`).
+- Child records (`DIAL`→`INFO` `kind=7`, `CELL`→`REFR`/`ACHR` `kind=6, subkind=8|9`) are
+  created with `tx.new_child_record(owner, sig, ..., kind=..., subkind=...)`; `tx.clone_record(...)`
+  clones a record (remapping/de-localizing if needed); `node.set_field(sig, data, before=...)`
+  and `node.remove_field(sig)` handle raw subrecords in place.
+- `tx.remove(view)` refuses to remove an owner whose child group still holds records and
+  cleans up an empty paired child group automatically (`cascade_empty=True`).
 - `commit` writes a temporary file, reparses and validates it, then replaces the target;
   on errors it raises `ValidationError(report)` and the target is untouched.
   `backup_dir=` keeps a timestamped copy of the replaced file.
-- Refused with `UnsupportedOperation`: copying when master layouts differ
-  (`override.remap`) or when localized strings would cross a localization boundary
-  (`strings.localized`). Check `adapter.capabilities` up front.
+- Top-level overrides across differing master layouts remap known FormIDs automatically
+  (`remap.py`); container-child overrides across differing layouts or unverified FormID
+  positions raise `UnsupportedOperation('override.remap')`. Localized strings without
+  `tx.strings` raise `UnsupportedOperation('strings.localized')`.
+
+## Scenes, recipes, and furnishing
+
+- `pyfield.scene` exports `Scene`, `SceneNode`, `Blueprint`, `Transform`, `compile_scene`,
+  `capture_cell`, `RuntimeCapture`, arrangement recipes (`Recipe`, `extract_recipe`, `stamp_recipe`,
+  `detect_companions`), and 3D-aware interior furnishing (`Room`, `Item`, `Placer`,
+  `CirculationGraph`, `rooms_from_tiles`, `suggest_ceiling_lights`, `plugin_fingerprint`).
+- `pyfield.games.starfield.packin` adds recursive `PKIN` expansion (`expand_packin`, `expand_cell`),
+  authored-cell blueprint export (`cell_to_blueprint`), `find_cells_using`, and `classify_asset`.
 
 ## Validation and diffs
 

@@ -29,7 +29,8 @@ from ...landscape.fit import (KEEP, NATURAL, SNAP, STRUCTURE, SUPPORT, TERRAIN, 
                               snap_to_ground)
 from ...scene.spatial import local_bounds
 from ...scene.transform import Transform
-from .overlay import (APOLLO_WORLD, OverlaySite, OverlayTemplate, blank_terrain, build_overlay, origin_cell,
+from .overlay import (APOLLO_WORLD, SHIP_LANDING_LARGE_REF_TYPE, SHIP_LANDING_REF_TYPE, OverlaySite,
+                      OverlayTemplate, add_location_special_ref, blank_terrain, build_overlay, origin_cell,
                       place_map_marker, template_for_planet)
 
 PHYSICAL = {'STAT', 'FLOR', 'TREE', 'FURN', 'CONT', 'DOOR', 'PKIN', 'ACTI', 'MSTT', 'BNDS'}
@@ -392,9 +393,9 @@ def add_home_workshop(tx, overlay, plan: OutpostPlan, margin: float = 15.0, heig
     persistent cell. `enabled=False` leaves the activator disabled for a purchase quest to enable."""
     from ...core.nodes import RecordNode
     from ...core.subrecords import Subrecord
-    from ...scene.compile import _children_group
+    from ...scene.compile import cell_children_group
     plugin = tx.plugin
-    group = _children_group(plugin, plugin.get(overlay.persistent_cell), 8)
+    group = cell_children_group(plugin, plugin.get(overlay.persistent_cell), 8)
     tail = plugin.adapter.header_tail()
     surface = plan.fit.surface
     xs = [p.placed.position[0] for p in plan.refs]
@@ -487,7 +488,15 @@ def build_outpost(tx, load_order, plan: OutpostPlan, site: OverlaySite, assets, 
                 links = [Link(str(build.home.activator), KW_WORKSHOP_ITEM)]      # builder item, powered by the home
                 build.home.linked_items += 1
             links += restored.get(p.node_id, [])
-            scene.add(SceneNode(p.node_id, p.base, p.placed, disabled=p.ref.disabled, links=links))
+            ed_low = (p.view.editor_id or '').lower()
+            is_pad = ed_low.startswith('shiplandingmarker')
+            scene.add(SceneNode(p.node_id, p.base, p.placed, persistent=is_pad, disabled=p.ref.disabled, links=links))
+            if is_pad and overlay.location is not None and overlay.world is not None:
+                add_location_special_ref(tx.plugin, overlay.location.node, SHIP_LANDING_REF_TYPE,
+                                         keys[p.node_id], overlay.world.form_key, grid)
+                if 'large' in ed_low:
+                    add_location_special_ref(tx.plugin, overlay.location.node, SHIP_LANDING_LARGE_REF_TYPE,
+                                             keys[p.node_id], overlay.world.form_key, grid)
         lock = SceneLock(Path(lock_dir) / f'{scene.name}.lock.json', scene.name)
         for p in refs:
             lock.nodes[p.node_id] = str(keys[p.node_id])

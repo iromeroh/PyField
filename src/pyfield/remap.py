@@ -151,8 +151,9 @@ def plan_remap(source, node, target, load_order=None, accept=(), known=None) -> 
                 plan.values.append(RemapValue(f.signature, index, off, raw, key, True))
         if not offsets and (f.signature == 'EDID' or _is_text(data)):
             continue
-        for off in range(0, len(data) - 3):
-            if off in covered or off + 3 in covered:
+        scan = known.unknown_offsets_for(node.signature, f.signature, data)
+        for off in (sorted(scan) if scan is not None else range(0, len(data) - 3)):
+            if off + 4 > len(data) or off in covered or off + 3 in covered:
                 continue
             raw = struct.unpack_from('<I', data, off)[0]
             if raw == 0:

@@ -27,6 +27,12 @@ NATIVE_GROUP_ORDER = tuple((
     'GPOF GPOG GWED').split())
 
 from . import assets as _assets   # noqa: E402
+from .conditions import ctda_formid_offsets   # noqa: E402
+
+
+def _alpc_formid_offsets(data: bytes, record_signature: str = '') -> set[int]:
+    """QUST alias package reference (`ALPC`: 4,111/4,111 PACK FormIDs in Starfield.esm)."""
+    return {0} if record_signature == 'QUST' and len(data) == 4 else set()
 
 # Self-contained definitions that may be copied between plugins (owner decision 2026-10-15);
 # everything else, including all relationship-heavy types, is rebuild-only.
@@ -41,7 +47,7 @@ PLACEABLE = {sig: 'REFR' for sig in (
     'SECH TERM AOPF GBFM ARMO WEAP KEYM AMMO TXST SCOL GRAS').split()}
 PLACEABLE['NPC_'] = 'ACHR'
 
-SCHEMA_VERSION = '2026.10.1'   # bump when typed layouts change (see CHANGELOG)
+SCHEMA_VERSION = '2026.12.1'   # bump when typed layouts change (see CHANGELOG)
 
 CAPABILITIES = CapabilitySet([
     Capability('binary.read', S.SUPPORTED, 'all installed masters index; see docs/phase0/baseline.md'),
@@ -54,10 +60,12 @@ CAPABILITIES = CapabilitySet([
                'references INTO a CK-saved medium plugin (ordinal own IDs) not yet observed'),
     Capability('strings.localized', S.SUPPORTED, 'string tables read (tes4family.StringTables); copies into '
                'non-localized plugins are de-localized like the CK (New Atlantis WRLD override identical to CK output)'),
-    Capability('schema.typed', S.SUPPORTED, '13 record types; 25.1M member values byte-exact over 54 plugins '
-               '(docs/phase2/schema_validation.json); other types: generic view'),
-    Capability('schema.vmad', S.UNSUPPORTED, 'VMAD kept as opaque bytes'),
-    Capability('override.remap', S.UNSUPPORTED, 'copies need identical master namespaces'),
+    Capability('schema.typed', S.SUPPORTED, '20 record types; byte-exact over installed Starfield masters '
+               '(tools/validate_schemas.py); other types: generic view'),
+    Capability('schema.vmad', S.SUPPORTED, 'scripts, properties (incl. structs/arrays), fragments and quest aliases '
+               '(all 9,042 VMADs and 2,455 fragment suffixes in Starfield.esm round-trip byte-identically)'),
+    Capability('override.remap', S.SUPPORTED, 'top-level records remapped through FormKeys at known positions; '
+               'container children still require matching master layouts'),
     Capability('edit.transactions', S.VALIDATED, 'PyFieldDemo.esm: SF1Edit loads clean, game loads it (2026-10-14)'),
     Capability('assets.read', S.SUPPORTED, 'BA2 GNRL/DX10 (LZ4/zlib) + loose; game precedence'),
     Capability('assets.dependencies', S.SUPPORTED, 'records/NIF/.mat/Wwise banks; every reference verified; '
@@ -110,8 +118,8 @@ ADAPTER = register(StarfieldAdapter(
     schema_loader=lambda: __import__('pyfield.games.starfield.schema', fromlist=['schema_set']).schema_set(),
     schema_version=SCHEMA_VERSION,
     inventory_loader=lambda: __import__('pyfield.games.starfield.schema', fromlist=['load_inventory']).load_inventory(),
-    formid_array_signatures=frozenset({'KWDA'}),
-    formid_locators={'VMAD': vmad_formid_offsets},
+    formid_array_signatures=frozenset({'KWDA', 'TIFL', 'GOGL'}),
+    formid_locators={'VMAD': vmad_formid_offsets, 'CTDA': ctda_formid_offsets, 'ALPC': _alpc_formid_offsets},
     transplant_policy=TRANSPLANT_POLICY,
     asset_rules=_assets.RULES,
     asset_hooks={'WWED': _assets.wwed_assets},

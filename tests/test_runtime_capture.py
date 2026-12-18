@@ -67,3 +67,23 @@ def test_linked_refs_and_source_packin_from_extras():
     r = RuntimeRef.from_dict(d)
     assert r.linked_refs == [(0x54BA6, 0xFF000001), (None, 0xFF000020)]
     assert r.source_packin == 0x9D6E2 and r.extra_types == (76, 212)
+
+
+def test_global_load_order_packin_filter_and_captures_dir():
+    from pyfield.scene.runtime import find_captures_dir
+    d = dict(CAPTURE,
+             load_order={**CAPTURE['load_order'],
+                         'all': ['Starfield.esm', 'Mid.esm', 'Constellation.esm', 'Light.esm']},
+             plugin_hashes={'Starfield.esm': 'abc123'},
+             refs=[
+                 *CAPTURE['refs'],
+                 {**ref(0xFF000A09, 0x0002F00D, 'STAT', (102.0, 200.0, 10.0), edid='Child'),
+                  'extras': [[0xD4, '00' * 16, '0009D6E2']]},
+             ])
+    cap = RuntimeCapture.from_dict(d)
+    assert cap.plugin_files() == ['Starfield.esm', 'Mid.esm', 'Constellation.esm', 'Light.esm']
+    assert cap.plugin_hashes == {'Starfield.esm': 'abc123'}
+    all_ws = cap.select(sections={'workshop_items'})
+    no_children = cap.select(sections={'workshop_items'}, exclude_packin_children=True)
+    assert len(all_ws) == len(no_children) + 1
+    assert find_captures_dir() is not None
