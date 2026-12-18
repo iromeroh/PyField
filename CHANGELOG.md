@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-18)
+
 ### Added
 - Copying, building & spatial synthesis toolkit:
   - `games/starfield/packin.py`: recursive `PKIN` expansion (`expand_packin`, `expand_cell` with baked `XPCS`
