@@ -25,7 +25,7 @@ from .schema.records import TypedRecord
 from .validate import Report, validate_plugin
 from . import games
 
-__version__ = '0.4.0'
+__version__ = '0.4.2'
 
 __all__ = [
     'open_plugin', 'create_plugin', 'open_load_order',

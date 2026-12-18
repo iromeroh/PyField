@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyfield-esm"
-version = "0.4.0"
+version = "0.4.2"
 description = "Structured, validated read/write access to Bethesda plugin files (Starfield first): records, scenes, terrain, outposts."
 readme = "README.md"
 requires-python = ">=3.11"

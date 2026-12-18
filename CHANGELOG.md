@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.4.0 (2026-12-18)
+## 0.4.2 (2026-12-18)
 
 ### Added
 - `games/starfield/outpost.py`: opt-in standalone bundling (`bundle_plugins=['MyProps.esm']` or `'non_official'`,
@@ -10,9 +10,16 @@
   output ESM, expands bundled `PKIN`s via `packin.expand_packin`, collects owned/loose assets for BA2 packing,
   drops fully bundled plugins from the output ESM's masters, and gracefully records any rebuild-only fallbacks
   in `kept_as_master` (wired into `examples/demo_outpost_transplant.py` as `--bundle` / `--standalone`).
-- Schema & builder fixes verified against `Starfield.esm`: `TERM.PNAM` typed as `rgba()` (`marker_color`) plus
-  `TERM.XMRK` (`marker_model`, byte-exact over all 368 `TERM` records), and `QUST.DNAM` fixed to Starfield's
-  4-byte flags `<IB7x` in `builders.build_quest`.
+
+### Fixed
+- Starfield schema & builder fixes (schema version `2026.12.2`): `TERM.PNAM` typed as `rgba()` (`marker_color`)
+  plus `TERM.XMRK` (`marker_model`, byte-exact over all 368 `TERM` records in `Starfield.esm`), and `QUST.DNAM`
+  fixed to Starfield's 4-byte flags `<IB7x` in `builders.build_quest`.
+- Updated `examples/pyfield-csvgame/pyproject.toml` dependency range to `pyfield-esm>=0.4.0,<0.5`.
+
+## 0.4.0 (2026-12-18)
+
+### Added
 - Copying, building & spatial synthesis toolkit:
   - `games/starfield/packin.py`: recursive `PKIN` expansion (`expand_packin`, `expand_cell` with baked `XPCS`
     deduplication and cycle protection), `cell_to_blueprint` (export any authored cell with expanded pack-ins as

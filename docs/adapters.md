@@ -26,7 +26,7 @@ extended-size field). Formats outside this (e.g. Morrowind's TES3) need a new co
 ## Built-in adapters
 
 - `starfield` — `games/starfield`: modern TES4-family container, full/medium/small
-  namespaces, 20 typed schemas (version `2026.12.1`), xEdit inventory for cross-checks.
+  namespaces, 20 typed schemas (version `2026.12.2`), xEdit inventory for cross-checks.
 - `oblivion` — `games/oblivion`: 20-byte headers, MAST+DATA, single namespace, no schemas yet.
 - Shared TES4-family parts: `games/tes4family.py` (`MODERN_FORMAT`, `TES4_FORMAT`,
   `Tes4HeaderScheme`, `MODERN_GROUPS`, `TES4_GROUPS`). A Skyrim or Fallout 4 adapter is

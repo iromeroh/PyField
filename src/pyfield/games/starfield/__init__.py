@@ -47,7 +47,7 @@ PLACEABLE = {sig: 'REFR' for sig in (
     'SECH TERM AOPF GBFM ARMO WEAP KEYM AMMO TXST SCOL GRAS').split()}
 PLACEABLE['NPC_'] = 'ACHR'
 
-SCHEMA_VERSION = '2026.12.1'   # bump when typed layouts change (see CHANGELOG)
+SCHEMA_VERSION = '2026.12.2'   # bump when typed layouts change (see CHANGELOG)
 
 CAPABILITIES = CapabilitySet([
     Capability('binary.read', S.SUPPORTED, 'all installed masters index; see docs/phase0/baseline.md'),
