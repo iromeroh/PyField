@@ -24,6 +24,9 @@ Documentation: <https://iromeroh.github.io/pyfield/>
 - **Outposts and POIs as new locations** (Starfield): turn a runtime capture into a fixed location on any planet,
   with its own fitted terrain, a player-home workshop, and pack-in groups and links restored; pick sites from the
   planet's biome map.
+- **Build underwater homes and islands** in Starfield from captured outposts. PyField sculpts the terrain,
+  raises the landing pad above water, restores sealed habitats for SeaField and connects NPC navigation
+  meshes across exterior cells.
 - **Ships** (Starfield): rebuild a captured ship as a new ship form.
 
 ## Quick start
@@ -67,11 +70,29 @@ and write only under `build/`; nothing is written into the game folder.
 | `demo_overlay_site.py` | a new fixed location on Luna with its own terrain |
 | `find_outpost_sites.py` | candidate sites from a planet's biome map (biome, coast, biome junctions) |
 | `demo_outpost_transplant.py` | a captured outpost rebuilt as a player home on another planet |
+| [`build_underwater_lair.py`](https://github.com/iromeroh/PyField/blob/main/examples/build_underwater_lair.py) | an underwater home or island with terrain, navmeshes and an optional purchase quest |
 | `demo_ship_rebuild.py` | a captured ship rebuilt as a new ship form |
 | `pyfield-csvgame/` | a third-party adapter package (template for new games) |
 
 Runtime captures (outposts, ships) come from PyFieldCapture, an SFSE plugin maintained as a separate project;
 `pyfield.scene.runtime` reads its JSON.
+
+### Build an ocean home
+
+From the repository root, replace `Outpost.json` with your capture path. This example builds an
+immediately unlocked home on Porrima II using vanilla objects.
+
+```powershell
+python examples/build_underwater_lair.py --capture Outpost.json --vanilla-only --galbank-price 0
+```
+
+Add `--island` to build above water, `--planet VoliiAlphaPlanetData` to use the Volii Alpha preset,
+or `--esp` to edit the result in the Creation Kit. Omit `--galbank-price 0` to enable the
+125,000-credit purchase quest.
+
+The default output folder is `build/underwater_home/`. Packing the terrain and scripts into a BA2
+requires the Creation Kit's `Archive2.exe`. Check the JSON report for packing errors and any objects
+dropped by `--vanilla-only`. SeaField provides dry interiors for fully submerged, sealed habitats in game.
 
 ## Development
 

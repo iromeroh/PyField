@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.5.0 (2026-12-27)
+
+### Added
+- `examples/build_underwater_lair.py` rebuilds a PyFieldCapture outpost or POI as an underwater home
+  or tropical island. Export an ESM or an editable ESP for the Creation Kit, with a BA2 archive and JSON report.
+- `games/starfield/underwater.py` sculpts a volcanic seamount or island, raises the landing pad above
+  the water, extends the stairs and restores sealed habitat volumes for SeaField. Presets cover Porrima II
+  and Volii Alpha.
+- Ocean homes support vanilla substitutions, selective mod dependencies and standalone asset bundling.
+  They include a workshop, room-by-room furnishing controls, interactive bathroom fixtures and coffee machines.
+- An optional purchase quest adds Classified Ads boards, GalBank dialogue and a property deed.
+  The package includes the Papyrus sources and compiled scripts.
+- `games/starfield/navmesh.py` generates Starfield v17 exterior navmeshes (`NAVM`) and updates the navmesh
+  info map (`NAVI`). It joins walkable surfaces from pack-ins, carves around obstacles and links adjacent cells.
+
+### Changed
+- Planet overlays use the defining planet record and set the worldspace water height when supplied.
+- Quest builders write the alias count even for quests with no aliases. Terminal menu items can now
+  display text through `MenuItem.display_text` (`UNAM`).
+- The reference CSV game adapter accepts `pyfield-esm>=0.4.0,<0.6`.
+
 ## 0.4.2 (2026-12-18)
 
 ### Added
