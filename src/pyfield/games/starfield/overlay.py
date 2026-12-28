@@ -333,7 +333,7 @@ def build_overlay(tx, load_order, site: OverlaySite, terrain: BtdFile, cells=Non
         raise PyFieldError(f'terrain is {terrain.cells} cells, the site needs {n} x {n}')
     template = template or OverlayTemplate.from_world(load_order, APOLLO_WORLD)
     world_t, block_t, loc_t = template.world, template.block, template.location
-    planet_v = load_order.resolve(site.planet)
+    planet_v = defining(load_order, site.planet)
     if planet_v is None or planet_v.signature != 'PNDT':
         raise PyFieldError(f'{site.planet} is not a planet (PNDT)')
     result = OverlayResult()
@@ -369,6 +369,10 @@ def build_overlay(tx, load_order, site: OverlaySite, terrain: BtdFile, cells=Non
     _replace_first(fields, 'FULL', _text(site.name))
     _replace_first(fields, 'XLCN', plugin.codec.encode(result.location.form_key).to_bytes(4, 'little'))
     _component_replace(fields, 'BGSWorldSpaceOverlay_Component', 'SNAM', bytes(4))
+    if water_height is not None:
+        dnam = next((f for f in fields if f.signature == 'DNAM'), None)
+        land = struct.unpack_from('<f', dnam.data, 0)[0] if dnam is not None and len(dnam.data) >= 4 else -2048.0
+        _replace_first(fields, 'DNAM', struct.pack('<ff', land, float(water_height)))
     if biome is not None:                         # explicit biome (FormKey), e.g. the one at the chosen spot
         if biome.plugin != plugin.name.lower():
             tx.ensure_master(load_order.plugin(biome.plugin).name, load_order.plugin(biome.plugin).kind)

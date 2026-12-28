@@ -44,7 +44,7 @@ pyfield = "pyfield.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"pyfield.games.starfield" = ["data/*.json"]
+"pyfield.games.starfield" = ["data/*.json", "data/scripts/compiled/*.pex", "data/scripts/source/*.psc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

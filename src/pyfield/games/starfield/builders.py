@@ -117,10 +117,9 @@ def build_quest(tx, editor_id: str, name: str = '', *, local_id: int | None = No
     fields.append(Subrecord('NEXT', b''))
     for obj in objectives:
         fields.extend(obj)
-    if aliases:
-        fields.append(Subrecord('ANAM', _u32(len(aliases))))
-        for al in aliases:
-            fields.extend(al)
+    fields.append(Subrecord('ANAM', _u32(len(aliases))))
+    for al in aliases:
+        fields.extend(al)
     rec.node.fields = fields
     return rec
 
@@ -191,9 +190,10 @@ class MenuItem:
     item_id: int
     submenu: object = None               # FormKey / TypedRecord / raw FormID of target TMLM
     short_text: str | None = None
-    kind: int | None = None              # 1 submenu, 2 action, 3 back
+    kind: int | None = None              # 0 action/display text, 1 submenu, 2 return to top, 3 back
     flags: int | None = None
     conditions: list = field(default_factory=list)
+    display_text: str | None = None      # optional UNAM text shown when kind=0 item runs
 
 
 def back_menu_item(label: str = 'Back', item_id: int = 0) -> MenuItem:
@@ -240,6 +240,8 @@ def build_terminal_menu(tx, editor_id: str, title: str, body: str, items: list[M
         ]
         if it.submenu is not None:
             fields.append(Subrecord('TNAM', _u32(_encode_form(plugin, it.submenu))))
+        if it.display_text is not None:
+            fields.append(Subrecord('UNAM', _z(it.display_text)))
         for c in it.conditions:
             fields.append(_encode_cond(c))
     rec.node.fields = fields
